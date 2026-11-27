@@ -1,0 +1,7 @@
+services:
+  sdk:
+    ports:
+      - 127.0.0.1:${RELAYNA_SDK_PORT:-18379}:8080
+  spooltail:
+    ports:
+      - 127.0.0.1:${RELAYNA_SPOOLTAIL_PORT:-17443}:7443

@@ -1,0 +1,4 @@
+gateway:
+  enabled: false
+studio:
+  enabled: false

@@ -1,0 +1,22 @@
+{
+  "gateway": {
+    "repository": "https://github.com/Relayna/relayna-gateway.git",
+    "commit": "935779a2ea07ce1c21555b070dfbec07ebdff4d9"
+  },
+  "sdk": {
+    "repository": "https://github.com/Relayna/relayna-sdk.git",
+    "commit": "10e431c06b841a5cad55318258572b5fdf6e3149"
+  },
+  "studio": {
+    "repository": "https://github.com/Relayna/relayna-studio.git",
+    "commit": "a82d9db35a059430417377a13a3def89457292f3"
+  },
+  "spooltail": {
+    "repository": "https://github.com/Relayna/relayna-spooltail.git",
+    "commit": "97c49a2e9322869306e22d7313ca4461620f7bf6"
+  },
+  "cell": {
+    "repository": "https://github.com/Relayna/relayna-cell.git",
+    "commit": "2577b048da3833f26ee03c6ebc75386e22d6a9f2"
+  }
+}

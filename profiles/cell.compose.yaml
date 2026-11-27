@@ -1,0 +1,25 @@
+services:
+  sdk:
+    # The trusted supervisor needs permission to open the operator socket.
+    user: "0:0"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RELAYNA_CELL_TASK_LAUNCHER: /usr/local/bin/cell-task
+      RELAYNA_CELL_IMAGE: ${RELAYNA_CELL_IMAGE:?Set the workload image available to Cell}
+      RELAYNA_CELL_SOCKET: /run/relayna-cell/api.sock
+      RELAYNA_CELL_TIMEOUT: ${RELAYNA_CELL_TIMEOUT:-60}
+      RELAYNA_CELL_INFERENCE: ${RELAYNA_CELL_INFERENCE:-off}
+    volumes:
+      - type: bind
+        source: ${RELAYNA_CELL_HOST_LAUNCHER:?Set the absolute path to the Linux cell-task binary}
+        target: /usr/local/bin/cell-task
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RELAYNA_CELL_HOST_SOCKET_DIR:-/run/relayna-cell}
+        target: /run/relayna-cell
+        read_only: true
+        bind:
+          create_host_path: false
