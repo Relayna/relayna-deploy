@@ -112,8 +112,6 @@ images. To show correlated Gateway usage in Studio, supply a scoped usage
 token with `RELAYNA_STUDIO_GATEWAY_USAGE_TOKEN`.
 
 The chart and Compose files are single-node development references. See the
-[ecosystem roadmap](https://github.com/Relayna/relayna/blob/main/docs/roadmap.md)
-for production hardening and the
 [Protocol contracts](https://github.com/Relayna/relayna-protocol/tree/main/contracts/v1.0)
 for the task API.
 
