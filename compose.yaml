@@ -1,8 +1,8 @@
 name: relayna-local
 
 x-studio: &studio
-  image: ${RELAYNA_STUDIO_BACKEND_IMAGE:-relayna-local/studio-backend:reference}
-  pull_policy: never
+  image: ${RELAYNA_STUDIO_BACKEND_IMAGE:-ghcr.io/relayna/relayna-studio-backend:1.14.0@sha256:9b3be02f6094ee499d0785304b72bce547ae788559a6762f2e10a26a02ec75b9}
+  platform: ${RELAYNA_STUDIO_PLATFORM:-linux/amd64}
   profiles: [studio]
   environment:
     RELAYNA_STUDIO_DATABASE_URL: postgresql+asyncpg://relayna:${RELAYNA_DB_PASSWORD:?Run python3 build.py --init-env}@postgres:5432/relayna_studio
@@ -115,8 +115,8 @@ services:
       retries: 30
 
   studio:
-    image: ${RELAYNA_STUDIO_IMAGE:-relayna-local/studio:reference}
-    pull_policy: never
+    image: ${RELAYNA_STUDIO_IMAGE:-ghcr.io/relayna/relayna-studio-frontend:1.14.0@sha256:015a347be0e2632b5fc3d2b0506088712362ba9237262ada5f3d8a40e33adfc2}
+    platform: ${RELAYNA_STUDIO_PLATFORM:-linux/amd64}
     profiles: [studio]
     environment:
       STUDIO_BACKEND_UPSTREAM: studio-backend:8000

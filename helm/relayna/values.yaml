@@ -6,8 +6,8 @@ images:
   gateway: relayna-local/gateway:reference
   sdk: relayna-local/sdk:reference
   spooltail: relayna-local/spooltail:reference
-  studioBackend: relayna-local/studio-backend:reference
-  studio: relayna-local/studio:reference
+  studioBackend: ghcr.io/relayna/relayna-studio-backend:1.14.0@sha256:9b3be02f6094ee499d0785304b72bce547ae788559a6762f2e10a26a02ec75b9
+  studio: ghcr.io/relayna/relayna-studio-frontend:1.14.0@sha256:015a347be0e2632b5fc3d2b0506088712362ba9237262ada5f3d8a40e33adfc2
   postgres: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
   redis: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
 storage:

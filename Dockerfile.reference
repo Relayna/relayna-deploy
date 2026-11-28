@@ -1,12 +1,25 @@
 # syntax=docker/dockerfile:1
-FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
+ARG SDK_INSTALL_MODE=wheel
+FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72 AS sdk-base
 WORKDIR /build/sdk
 COPY --from=sdk pyproject.toml uv.lock README.md ./
+RUN pip install --no-cache-dir uv==0.13.9
+
+FROM sdk-base AS sdk-source
 COPY --from=sdk src/ ./src/
+RUN uv sync --locked --no-dev --no-editable
+
+FROM sdk-base AS sdk-wheel
+ARG SDK_WHEEL_URL
+ARG SDK_WHEEL_SHA256
+ADD --checksum=sha256:${SDK_WHEEL_SHA256} ${SDK_WHEEL_URL} /tmp/sdk/
+RUN uv sync --locked --no-dev --no-install-project \
+    && uv pip install --python .venv/bin/python --no-deps /tmp/sdk/*.whl
+
+FROM sdk-${SDK_INSTALL_MODE}
 COPY --from=spooltail python/ /build/spooltail/
-RUN pip install --no-cache-dir uv==0.13.9 \
-    && uv sync --locked --no-dev --no-editable \
-    && uv pip install --python /build/sdk/.venv/bin/python /build/spooltail uvicorn==0.44.0
+RUN uv pip install --python .venv/bin/python /build/spooltail uvicorn==0.44.0 \
+    && uv pip check --python .venv/bin/python
 ENV PATH=/build/sdk/.venv/bin:$PATH PYTHONUNBUFFERED=1
 WORKDIR /reference
 COPY --from=sdk examples/spooltail_service.py ./

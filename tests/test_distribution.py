@@ -18,12 +18,19 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(set(sources), {"gateway", "sdk", "studio", "spooltail", "cell"})
         for component in ("sdk", "studio"):
             self.assertEqual(sources[component]["repository"], f"https://github.com/Relayna/relayna-{component}.git")
+        self.assertRegex(sources["sdk"]["wheel_sha256"], r"^[a-f0-9]{64}$")
+        self.assertRegex(
+            sources["sdk"]["wheel_url"],
+            r"^https://github\.com/Relayna/relayna-sdk/releases/download/sdk-v(?P<version>\d+\.\d+\.\d+)/relayna-(?P=version)-py3-none-any\.whl$",
+        )
         for name, source in sources.items():
             with self.subTest(component=name):
                 self.assertRegex(source["commit"], r"^[a-f0-9]{40}$")
 
     def test_studio_images_use_the_studio_source(self):
-        images = runpy.run_path(str(DEPLOY / "build.py"))["IMAGES"]
+        builder = runpy.run_path(str(DEPLOY / "build.py"))
+        images = builder["IMAGES"]
+        self.assertEqual(builder["DEFAULT_IMAGES"], ("gateway", "spooltail", "sdk"))
         self.assertEqual(images["sdk"][:2], ("sdk", "Dockerfile.reference"))
         self.assertEqual(images["studio-backend"][:2], ("studio", "studio/backend/Dockerfile"))
         self.assertEqual(images["studio"][:2], ("studio", "apps/studio/Dockerfile"))
@@ -48,6 +55,11 @@ class DistributionTests(unittest.TestCase):
         for key in ("gateway", "studio"):
             self.assertTrue(all(port["host_ip"] == "127.0.0.1" for port in services[key]["ports"]))
         self.assertEqual(services["studio-migrate"]["command"], ["alembic", "upgrade", "head"])
+        images = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["images"]
+        for service, component in (("studio", "studio"), ("studio-backend", "studioBackend"), ("studio-migrate", "studioBackend")):
+            self.assertEqual(services[service]["image"], images[component])
+            self.assertRegex(images[component], r"^ghcr\.io/relayna/relayna-studio-(backend|frontend):\d+\.\d+\.\d+@sha256:[a-f0-9]{64}$")
+            self.assertEqual(services[service]["platform"], "linux/amd64")
         self.assertEqual(services["sdk"]["environment"]["SPOOLTAIL_TARGET"], "spooltail:7443")
         self.assertEqual(services["studio-backend"]["environment"]["RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS"], "sdk,gateway")
 
