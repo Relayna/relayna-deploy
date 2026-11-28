@@ -1,4 +1,4 @@
-"""Build the development images from the exact component revisions in sources.json."""
+"""Build the local reference images from the pins in sources.json."""
 
 import argparse
 import json
@@ -17,6 +17,7 @@ IMAGES = {
     "studio-backend": ("studio", "studio/backend/Dockerfile", "RELAYNA_STUDIO_BACKEND_IMAGE"),
     "studio": ("studio", "apps/studio/Dockerfile", "RELAYNA_STUDIO_IMAGE"),
 }
+DEFAULT_IMAGES = ("gateway", "spooltail", "sdk")
 
 
 def init_env():
@@ -69,6 +70,14 @@ def build(names, lock):
                     "--build-context", f"spooltail={work / 'spooltail'}",
                     "--label", f"org.relayna.spooltail.revision={sources['spooltail']['commit']}",
                 ]
+                if "wheel_url" in source or "wheel_sha256" in source:
+                    build_args.extend([
+                        "--build-arg", f"SDK_WHEEL_URL={source['wheel_url']}",
+                        "--build-arg", f"SDK_WHEEL_SHA256={source['wheel_sha256']}",
+                        "--label", f"org.relayna.sdk.wheel.sha256={source['wheel_sha256']}",
+                    ])
+                else:
+                    build_args.extend(["--build-arg", "SDK_INSTALL_MODE=source"])
             run(
                 "docker", "buildx", "build", "--load", "-t", image, "-f", str(context / dockerfile),
                 "--label", f"org.opencontainers.image.source={source['repository']}",
@@ -86,7 +95,7 @@ def main():
     if args.init_env:
         init_env()
     else:
-        build(args.image or list(IMAGES), args.lock)
+        build(args.image or DEFAULT_IMAGES, args.lock)
 
 
 if __name__ == "__main__":

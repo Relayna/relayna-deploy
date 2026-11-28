@@ -1,8 +1,13 @@
 # Relayna Deploy
 
 Docker Compose, Helm, and deployment profiles for the Relayna ecosystem.
-[`sources.json`](sources.json) pins the component commits used to build the
-reference images. The builder labels each image with its source and revision.
+[`sources.json`](sources.json) pins the component commits and the published
+[SDK wheel](https://github.com/Relayna/relayna-sdk/releases/tag/sdk-v1.14.0)
+used by the reference builds. The SDK reference image installs the
+checksum-verified wheel and uses the reference service and dependency lock
+from the corresponding release commit. Compose and Helm use the public
+[Studio 1.14.0 images](https://github.com/Relayna/relayna-studio/releases/tag/studio-v1.14.0)
+pinned by digest.
 
 ## Run the reference stack
 
@@ -50,8 +55,10 @@ docker compose -f compose.yaml -f profiles/developer.compose.yaml up -d --wait
 
 This publishes the SDK on `127.0.0.1:18379` and Spooltail gRPC on
 `127.0.0.1:17443` for the [Examples](https://github.com/Relayna/relayna-examples).
-For the observable profile, build `studio` and `studio-backend`, start with
-`--profile studio`, and register `http://sdk:8080` in Studio.
+For the observable profile, start with `--profile studio` and register
+`http://sdk:8080` in Studio. Compose pulls the two Studio images from GHCR.
+The released images are Linux AMD64. Docker Desktop can run them under
+emulation on Apple Silicon.
 
 ### Run the SDK supervisor with Cell
 
@@ -81,8 +88,7 @@ images available to the cluster. For a kind cluster named `relayna-dev`:
 
 ```sh
 kind load docker-image --name relayna-dev \
-  relayna-local/gateway:reference relayna-local/sdk:reference relayna-local/spooltail:reference \
-  relayna-local/studio-backend:reference relayna-local/studio:reference
+  relayna-local/gateway:reference relayna-local/sdk:reference relayna-local/spooltail:reference
 kubectl --context kind-relayna-dev create namespace relayna
 sed -n \
   -e 's/^RELAYNA_DB_PASSWORD=/db-password=/p' \
@@ -107,9 +113,18 @@ Run the smoke from a third terminal.
 python3 smoke.py --sdk-upstream http://relayna-sdk:8080 --key-file .local/helm-reference.key
 ```
 
-Override the chart's `images` values and `imagePullSecrets` for registry
-images. To show correlated Gateway usage in Studio, supply a scoped usage
-token with `RELAYNA_STUDIO_GATEWAY_USAGE_TOKEN`.
+Use AMD64 Kubernetes nodes for the released Studio images. For an ARM64
+cluster, run `python3 build.py --image studio-backend --image studio` on an
+ARM64 build host, load the resulting local images into the cluster, and set
+`images.studioBackend=relayna-local/studio-backend:reference` and
+`images.studio=relayna-local/studio:reference` in Helm. For native ARM64
+Studio in Compose, set `RELAYNA_STUDIO_BACKEND_IMAGE` and
+`RELAYNA_STUDIO_IMAGE` to those local names and set
+`RELAYNA_STUDIO_PLATFORM=linux/arm64`.
+
+Override the chart's `images` values and `imagePullSecrets` for other
+registries. To show correlated Gateway usage in Studio, supply a scoped
+usage token with `RELAYNA_STUDIO_GATEWAY_USAGE_TOKEN`.
 
 The chart and Compose files are single-node development references. See the
 [Protocol contracts](https://github.com/Relayna/relayna-protocol/tree/main/contracts/v1.0)

@@ -5,11 +5,13 @@
   },
   "sdk": {
     "repository": "https://github.com/Relayna/relayna-sdk.git",
-    "commit": "10e431c06b841a5cad55318258572b5fdf6e3149"
+    "commit": "828b20a0b833fc90733632f5a87b9992b81c82f9",
+    "wheel_url": "https://github.com/Relayna/relayna-sdk/releases/download/sdk-v1.14.0/relayna-1.14.0-py3-none-any.whl",
+    "wheel_sha256": "f9602df4b52d771cc4dea1824a2cc82379e00560b36a616ccc47edc034a3375b"
   },
   "studio": {
     "repository": "https://github.com/Relayna/relayna-studio.git",
-    "commit": "a82d9db35a059430417377a13a3def89457292f3"
+    "commit": "2919abe982a89895eaa883c96fe2a77912a6d653"
   },
   "spooltail": {
     "repository": "https://github.com/Relayna/relayna-spooltail.git",
