@@ -1,4 +1,5 @@
 site_name: Relayna Deploy
+site_url: https://relayna.github.io/relayna-deploy/
 site_description: Choose, inspect and run Relayna reference deployments on a local machine.
 site_dir: .local/site
 strict: true

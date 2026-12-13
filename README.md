@@ -2,7 +2,7 @@
 
 Run a Relayna task on a local machine with Docker Compose or a single-node Kubernetes cluster. Start with the SDK and Spooltail, add Studio to inspect task history, or put Gateway in front to test access with a scoped key.
 
-[Choose a profile](docs/index.md) · [Compose](docs/compose.md) · [Helm](docs/helm.md) · [Verify a task](docs/verify.md) · [Troubleshoot](docs/troubleshooting.md)
+[Choose a profile](docs/index.md) · [Documentation site](https://relayna.github.io/relayna-deploy/) · [Compose](docs/compose.md) · [Helm](docs/helm.md) · [Verify a task](docs/verify.md) · [Troubleshoot](docs/troubleshooting.md)
 
 These are **development references**. Keep the listeners private. Spooltail gRPC runs without TLS, Studio uses a local operator token and Gateway has no live model provider configured.
 
