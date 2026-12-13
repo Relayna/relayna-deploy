@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 280" role="img" aria-labelledby="title desc">
+  <title id="title">The governed task path</title>
+  <desc id="desc">A client submits through Gateway. An operator reads through Studio. Both services contact the SDK, which publishes tasks and reads and writes history through Spooltail.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto-start-reverse">
+      <path d="M0 0 7 3.5 0 7Z" fill="#236c79"/>
+    </marker>
+  </defs>
+  <rect width="880" height="280" rx="14" fill="#f1f5fa"/>
+  <rect x="190" y="12" width="676" height="256" rx="10" fill="white" stroke="#bbcddc"/>
+  <g fill="none" stroke="#236c79" stroke-width="2.5" marker-end="url(#arrow)">
+    <path d="M146 84H225"/>
+    <path d="M146 212H225"/>
+    <path d="M390 84H418Q438 84 438 104V118Q438 130 450 130H478"/>
+    <path d="M390 212H418Q438 212 438 192V178Q438 166 450 166H478"/>
+    <path d="M649 148H690" marker-start="url(#arrow)"/>
+  </g>
+  <g fill="#15354d">
+    <rect x="228" y="44" width="162" height="80" rx="8"/>
+    <rect x="228" y="172" width="162" height="80" rx="8"/>
+    <rect x="481" y="103" width="165" height="90" rx="8" fill="#08695f"/>
+    <rect x="693" y="103" width="155" height="90" rx="8"/>
+  </g>
+  <g font-family="system-ui, sans-serif" text-anchor="middle" font-weight="600" font-size="20" fill="#15354d">
+    <text x="83" y="80">Client</text>
+    <text x="83" y="208">Operator</text>
+    <g font-size="16" font-weight="400">
+      <text x="83" y="103">Submit task</text>
+      <text x="83" y="231">Read history</text>
+      <text x="531" y="37" letter-spacing="2">LOCAL STACK</text>
+    </g>
+    <g fill="#fff">
+      <text x="309" y="80">Gateway</text>
+      <text x="309" y="208">Studio</text>
+      <text x="563" y="144">SDK</text>
+      <text x="770" y="144">Spooltail</text>
+      <g font-size="16" font-weight="400">
+        <text x="309" y="104">Proxy · 18380</text>
+        <text x="309" y="232">Web · 18382</text>
+        <text x="563" y="169">HTTP + worker</text>
+        <text x="770" y="169">Tasks + events</text>
+      </g>
+    </g>
+  </g>
+</svg>
