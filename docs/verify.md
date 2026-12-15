@@ -2,6 +2,8 @@
 
 Use this guide from the `relayna-deploy` root after starting [Compose](compose.md) or opening [Helm port forwards](helm.md#reach-the-services). For developer, check [SDK capabilities](compose.md#developer) only. For observable, [register the service](#register-an-observable-service). The provisioning smoke requires Gateway, Studio and the reference echo worker.
 
+For the Compose-only preview, run the [interactive task check](interactive.md#verify-the-workflow) to exercise decisions, task history and per-service interaction pricing.
+
 ## Check the listeners
 
 Confirm that the addresses belong to your own local stack. For default governed ports, check the Gateway control API and Studio through the frontend.

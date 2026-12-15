@@ -8,11 +8,12 @@ Run from the Deploy repository root with Git, uv, Python 3.12+, the Docker Compo
 docker compose version
 helm version --short
 uv run --no-project --with-requirements tests/requirements.txt python -m unittest discover -s tests -v
+uv run --no-project --python 3.13 --with-requirements interactive/requirements.txt python -m unittest discover -s interactive -v
 helm lint helm/relayna
 helm package helm/relayna
 ```
 
-At the [captured revision](configuration.md#identify-the-snapshot), expect six passing tests with no skips, zero lint failures and a local `relayna-0.1.1.tgz` archive. If a tool is missing, some tests can skip. Check the summary. The tests cover the source lock, builder selection, profile membership, exposed ports, Studio image alignment and Kubernetes resources.
+Expect both suites to pass without skips, zero lint failures and a local `relayna-0.1.1.tgz` archive. If a tool is missing, some tests can skip. Check the summary. The tests cover the source lock, builder selection, profile membership, exposed ports, Studio image alignment and Kubernetes resources. The [interactive preview](interactive.md) checks also cover secret mounts, registration, key scope, pricing and the coordinator with a simulated Gateway.
 
 For a profile change, compare the [Compose service lists](compose.md#inspect-the-selection) and [Helm resource counts](helm.md#render-without-a-cluster) against the intended profile. Treat [live task verification](verify.md) as a separate, state-changing check on a disposable stack.
 

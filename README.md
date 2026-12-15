@@ -13,6 +13,7 @@ These are **development references**. Keep the listeners private. Spooltail gRPC
 | Run [Examples](https://github.com/Relayna/relayna-examples) against a worker | [Developer override](profiles/developer.compose.yaml) publishes SDK and Spooltail on loopback | [Developer values](profiles/developer.values.yaml) |
 | Investigate tasks in Studio | `--profile studio` | [Observable values](profiles/observable.values.yaml) |
 | Run the full echo smoke test | `--profile gateway --profile studio` | [Default chart](helm/relayna) |
+| Answer a translation question and approve a summary | [Interactive preview](docs/interactive.md) with companion images | Compose only |
 | Run the handler in Cell | [Cell override](profiles/cell.compose.yaml) on a trusted Linux host | Requires a separate supervisor |
 
 ## Run the reference stack
@@ -74,6 +75,7 @@ Deploy has no release tag for this snapshot. The [validated revision](https://gi
 | [sources.json](sources.json), [build.py](build.py), [Dockerfile.reference](Dockerfile.reference) | Component commits, wheel verification and image builds |
 | [compose.yaml](compose.yaml), [profiles](profiles), [chart values](helm/relayna/values.yaml) | Services, image digests, ports and overrides |
 | [smoke.py](smoke.py), [tests](tests/test_distribution.py) | Live task assertions and offline distribution checks |
+| [Interactive overlay](profiles/interactive.compose.yaml), [coordinator](interactive/coordinator.md) | Opt-in preview, separate local images and scoped keys |
 
 See the [Relayna component map](https://github.com/Relayna/relayna) and [v1.0 task contracts](https://github.com/Relayna/relayna-protocol/tree/main/contracts/v1.0).
 

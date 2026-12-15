@@ -38,6 +38,7 @@ nav:
       - Pins and configuration: configuration.md
   - Run locally:
       - Docker Compose: compose.md
+      - Interactive tasks preview: interactive.md
       - Helm on kind: helm.md
       - Cell supervisor: cell.md
   - Check the stack:

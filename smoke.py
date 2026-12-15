@@ -12,6 +12,7 @@ from uuid import uuid4
 
 DEPLOY = Path(__file__).resolve().parent
 REGISTRATION = "reference"
+DISPLAY_NAME = "Relayna local reference"
 PREFIX = f"/services/{REGISTRATION}"
 
 
@@ -49,19 +50,23 @@ def until_ready(url, path):
     raise RuntimeError(f"{url}{path} did not become ready")
 
 
-def provision_gateway(control, admin_token, upstream, key_file):
+def provision_gateway(
+    control, admin_token, upstream, key_file, *, registration=REGISTRATION,
+    name=DISPLAY_NAME, credential="reference-local-sdk", endpoint_pricing_rules=None,
+):
     def admin(path, **kwargs):
         return request(control, "/admin-ui/admin/" + path, token=admin_token, **kwargs)
 
-    name = "Relayna local reference"
     project = next((item for item in admin("projects") if item["name"] == name), None)
     if project is None:
         project = admin("projects", method="POST", payload={"name": name})
+    if set(project.get("service_names", [])) - {registration}:
+        raise RuntimeError(f"The {name} project grants access to other services")
     project_id = project["id"]
     policy = {
         "allowed_routes": ["/services/*"],
         "allowed_providers": ["internal-service"],
-        "allowed_services": [REGISTRATION],
+        "allowed_services": [registration],
         "allow_streaming": True,
     }
     layer = next(
@@ -71,46 +76,62 @@ def provision_gateway(control, admin_token, upstream, key_file):
     if layer is None:
         admin("policy-layers", method="POST", payload={"kind": "project", "scope_id": project_id, "policy": policy})
     elif any(layer["policy"].get(field) != value for field, value in policy.items()):
-        raise RuntimeError("The existing reference project policy differs from the quickstart policy")
+        raise RuntimeError(f"The existing {registration} project policy differs from the quickstart policy")
 
-    registered = next((service for service in admin("services") if service["name"] == REGISTRATION), None)
+    route = f"/services/{registration}/*"
+    registered = next((service for service in admin("services") if service["name"] == registration), None)
     if registered is None:
-        registered = admin(
-            "services",
-            method="POST",
-            payload={
-                "name": REGISTRATION,
-                "project_id": project_id,
-                "route_pattern": PREFIX + "/*",
-                "upstream_base_url": upstream,
-                "credential": "reference-local-sdk",
-                "access": {"relayna_tasks": True},
-                "allowed_methods": ["GET", "POST"],
-                "timeout_ms": 30_000,
-                "cost_mode": "none",
-            },
-        )
+        payload = {
+            "name": registration,
+            "project_id": project_id,
+            "route_pattern": route,
+            "upstream_base_url": upstream,
+            "credential": credential,
+            "access": {"relayna_tasks": True},
+            "allowed_methods": ["GET", "POST"],
+            "timeout_ms": 30_000,
+            "cost_mode": "none",
+        }
+        if endpoint_pricing_rules is not None:
+            payload["endpoint_pricing_rules"] = endpoint_pricing_rules
+        registered = admin("services", method="POST", payload=payload)
     if (
         registered["project_id"] != project_id
-        or registered["upstream_base_url"].rstrip("/") != upstream
+        or registered["route_pattern"] != route
+        or (registered["upstream_base_url"] or "").rstrip("/") != upstream
         or not registered["access"].get("relayna_tasks")
+        or set(registered["allowed_methods"]) != {"GET", "POST"}
+        or not registered["credential_configured"]
         or not registered["enabled"]
     ):
-        raise RuntimeError("The existing reference registration differs from the quickstart registration")
+        raise RuntimeError(f"The existing {registration} registration differs from the quickstart registration")
+    if endpoint_pricing_rules is not None:
+        rules = registered["endpoint_pricing_rules"]
+        if (
+            registered["cost_mode"] != "none"
+            or registered["pricing_rules"]
+            or len(rules) != len(endpoint_pricing_rules)
+            or any(not expected.items() <= actual.items() for expected, actual in zip(endpoint_pricing_rules, rules))
+        ):
+            raise RuntimeError(f"Unexpected endpoint pricing for {registration}")
 
     saved = next((item for item in admin("keys") if item["name"] == name), None)
     if saved is not None:
-        if saved["project_id"] != project_id or saved["disabled"] or saved["revoked_at"] is not None:
-            raise RuntimeError("The saved reference key is inactive or belongs to another project")
+        if (
+            saved["project_id"] != project_id or saved["disabled"] or saved["revoked_at"] is not None
+            or saved["service_names"] != [registration]
+            or any(saved["policy"].get(field) != value for field, value in policy.items())
+        ):
+            raise RuntimeError(f"The saved {registration} key is inactive or has unexpected scope")
         if not key_file.is_file() or not key_file.read_text().strip().startswith(saved["key_prefix"]):
-            raise RuntimeError("The reference key exists in Gateway. Supply its original private key file.")
+            raise RuntimeError(f"The {registration} key exists in Gateway. Supply its original private key file.")
         return key_file.read_text().strip()
 
     key_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as error:
-        raise RuntimeError(f"{key_file} exists but Gateway has no reference key. Use a new --key-file.") from error
+        raise RuntimeError(f"{key_file} exists but Gateway has no {registration} key. Check the project.") from error
     try:
         with os.fdopen(fd, "w") as output:
             created = admin(
@@ -120,7 +141,7 @@ def provision_gateway(control, admin_token, upstream, key_file):
                     "name": name,
                     "owner_type": "project",
                     "project_id": project_id,
-                    "service_names": [REGISTRATION],
+                    "service_names": [registration],
                     "policy": policy,
                 },
             )
@@ -131,9 +152,9 @@ def provision_gateway(control, admin_token, upstream, key_file):
     return created["raw_key"]
 
 
-def register_studio(studio, token, upstream):
+def register_studio(studio, token, upstream, *, registration=REGISTRATION, name=DISPLAY_NAME):
     services = request(studio, "/studio/services", token=token)["services"]
-    model = next((item for item in services if item["service_id"] == REGISTRATION), None)
+    model = next((item for item in services if item["service_id"] == registration), None)
     if model is None:
         model = request(
             studio,
@@ -142,16 +163,16 @@ def register_studio(studio, token, upstream):
             method="POST",
             expected=201,
             payload={
-                "service_id": REGISTRATION,
-                "name": "Relayna local reference",
+                "service_id": registration,
+                "name": name,
                 "base_url": upstream,
                 "environment": "local",
                 "auth_mode": "internal_network",
             },
         )
     if model["base_url"].rstrip("/") != upstream or model["auth_mode"] != "internal_network":
-        raise RuntimeError("Studio's existing reference service has a different upstream or auth mode")
-    model = request(studio, "/studio/services/reference/refresh", token=token, method="POST")
+        raise RuntimeError(f"Studio's existing {registration} service has a different upstream or auth mode")
+    model = request(studio, f"/studio/services/{registration}/refresh", token=token, method="POST")
     flags = model["capabilities"]["feature_flags"]
     require("spooltail.task_history.v1" in flags, "Studio discovered the task history profile")
     return flags
