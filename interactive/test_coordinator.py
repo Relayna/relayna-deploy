@@ -9,9 +9,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
-from fastapi.testclient import TestClient
-
 from coordinator import app
+from fastapi.testclient import TestClient
 
 
 def schema(name):
@@ -32,13 +31,13 @@ class CoordinatorTests(unittest.TestCase):
         (root / "model").write_text("example-planner")
         env = patch.dict(
             os.environ,
-            dict(
-                GATEWAY_URL="http://gateway",
-                INTERACTIVE_KEYS_DIR=tmp.name,
-                INTERACTIVE_STATE_DIR=tmp.name,
-                INTERACTIVE_ORIGIN="http://testserver",
-                PLANNER_KEY_FILE=str(root / "model"),
-            ),
+            {
+                "GATEWAY_URL": "http://gateway",
+                "INTERACTIVE_KEYS_DIR": tmp.name,
+                "INTERACTIVE_STATE_DIR": tmp.name,
+                "INTERACTIVE_ORIGIN": "http://testserver",
+                "PLANNER_KEY_FILE": str(root / "model"),
+            },
         )
         env.start()
         self.addCleanup(env.stop)
