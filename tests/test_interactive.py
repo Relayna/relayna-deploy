@@ -62,7 +62,7 @@ class InteractiveComposeTests(unittest.TestCase):
                 self.assertEqual(config["INTERACTIVE_SERVICE"], name)
                 self.assertEqual(config["SPOOLTAIL_TARGET"], "spooltail:7443")
                 self.assertEqual(config["SPOOLTAIL_WS_URL"], "ws://spooltail:7474/ws")
-                self.assertEqual(config["INTERACTIVE_WINDOW_SECONDS"], "35")
+                self.assertEqual(config["INTERACTIVE_WINDOW_SECONDS"], "manual")
                 self.assertEqual(set(mounts), {"/state", "/run/interactive-auth"})
                 secret = mounts[str(Path(config["INTERACTIVE_AUTH_FILE"]).parent)]
                 self.assertEqual(secret["source"], name + "-auth")
@@ -184,9 +184,19 @@ class InteractiveProvisionTests(unittest.TestCase):
         usage = {"service": "translate", "task_id": task_id, "observations": [row]}
         with patch.object(preview, "request", side_effect=[dict(usage, observations=[]), usage]), patch("time.sleep"):
             preview.check_pricing("translate", task_id)
+        both = dict(usage, observations=[row, row])
+        with patch.object(preview, "request", side_effect=[usage, both]), patch("time.sleep"):
+            preview.check_pricing("translate", task_id, 2)
         row["estimated_cost_usd"] = 0.01
         with patch.object(preview, "request", return_value=usage), self.assertRaisesRegex(RuntimeError, "priced"):
             preview.check_pricing("translate", task_id)
+
+    def test_wait_for_draft_skips_initial_running_and_requires_finish(self):
+        ready = {"status": "running", "result": {"text": "Bonjour"},
+                 "meta": {"interaction": {"allowed_actions": ["finish"]}}}
+        pages = [{"events": [{"status": "running"}]}, {"events": [ready]}]
+        with patch("time.sleep"):
+            self.assertEqual(preview.wait_for_status(lambda _: pages.pop(0), "sample", "draft"), [ready])
 
     def test_received_decision_can_still_be_rejected(self):
         def history(path):

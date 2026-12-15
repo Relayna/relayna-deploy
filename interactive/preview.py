@@ -65,7 +65,8 @@ def provision():
 
 
 def wait_for_status(api, task_id, status):
-    deadline = time.monotonic() + 60 + float(os.getenv("INTERACTIVE_WINDOW_SECONDS", "35"))
+    policy = os.getenv("INTERACTIVE_WINDOW_SECONDS", "manual").strip().lower()
+    deadline = time.monotonic() + 90 + (0 if policy == "manual" else float(policy))
     while time.monotonic() < deadline:
         events = api(f"/tasks/{task_id}/history")["events"]
         if events:
@@ -73,6 +74,9 @@ def wait_for_status(api, task_id, status):
                    for e in events):
                 raise RuntimeError(f"Worker rejected the decision for {task_id}")
             latest = events[-1]["status"]
+            if status == "draft" and latest == "running" and (events[-1].get("result") or {}).get("text"):
+                require("finish" in events[-1]["meta"]["interaction"]["allowed_actions"], "draft can be finished")
+                return events
             if latest == status:
                 return events
             require(latest not in {"failed", "cancelled", "completed"}, f"{task_id} reached {latest} before {status}")
@@ -80,7 +84,7 @@ def wait_for_status(api, task_id, status):
     raise RuntimeError(f"Timed out waiting for {task_id} to reach {status}")
 
 
-def check_pricing(service, task_id):
+def check_pricing(service, task_id, count=1):
     path = INTERACTIONS.format(task_id=task_id)
     key = key_file(service).read_text().strip()
     # The ledger can lag the durable receipt.
@@ -88,9 +92,10 @@ def check_pricing(service, task_id):
         usage = request(GATEWAY, f"/services/{service}/tasks/{task_id}/usage", token=key)
         require(usage["service"] == service and usage["task_id"] == task_id, "usage belongs to this task")
         rows = [r for r in usage["observations"] if r["http_method"] == "POST" and r["endpoint_path"] == path]
-        if rows:
-            require(len(rows) == 1 and rows[0]["status_code"] == 202
-                    and rows[0]["estimated_cost_usd"] == PRICES[service], f"one correctly priced {service} interaction")
+        if len(rows) >= count:
+            require(len(rows) == count and all(row["status_code"] == 202
+                    and row["estimated_cost_usd"] == PRICES[service] for row in rows),
+                    f"{count} correctly priced {service} interactions")
             return
         time.sleep(0.5)
     raise RuntimeError(f"Missing interaction usage for {task_id}")
@@ -123,18 +128,31 @@ def verify():
             "question_id": question["id"], "expected_revision": meta["revision"],
         }
         path = INTERACTIONS.format(task_id=task_id)
-        receipt = api(path, method="POST", payload=command, expected=202)
-        require(receipt["task_id"] == task_id and receipt["interaction_id"] == command["interaction_id"]
-                and receipt["status"] == "received" and type(receipt["offset"]) is int, "durable receipt")
-        require(api(path, method="POST", payload=command, expected=202) == receipt, "same receipt on retry")
+        commands = [command]
+        manual = os.getenv("INTERACTIVE_WINDOW_SECONDS", "manual").strip().lower() == "manual"
+        draft = None
+        for index in range(2 if manual and service == "translate" else 1):
+            if index:
+                events = wait_for_status(api, task_id, "draft")
+                draft = events[-1]["result"]["text"]
+                revision = events[-1]["meta"]["interaction"]["revision"]
+                commands.append({"interaction_id": str(uuid4()), "action": "finish",
+                                 "input": {}, "expected_revision": revision})
+            command = commands[index]
+            receipt = api(path, method="POST", payload=command, expected=202)
+            require(receipt["task_id"] == task_id and receipt["interaction_id"] == command["interaction_id"]
+                    and receipt["status"] == "received" and type(receipt["offset"]) is int, "durable receipt")
+            require(api(path, method="POST", payload=command, expected=202) == receipt, "same receipt on retry")
         events = wait_for_status(api, task_id, "completed")
-        require(bool(events[-1]["result"]["text"]), f"{service} completed with text")
-        feedback = [e for e in events if e["status"] == "feedback"
-                    and e["meta"]["interaction"]["interaction_id"] == command["interaction_id"]]
-        require(len(feedback) == 1, "one feedback event for the decision")
-        decision = feedback[0]["meta"]["interaction"]
-        require(decision["action"] == action and decision["disposition"] == "applied"
-                and decision["revision"] == meta["revision"] + 1, "worker applied the decision once")
+        result = events[-1]["result"]["text"]
+        require(bool(result) and (draft is None or draft == result), f"{service} completed with expected text")
+        feedback = [e for e in events if e["status"] == "feedback"]
+        require(len(feedback) == len(commands), "one feedback event per decision")
+        for event, command in zip(feedback, commands, strict=True):
+            decision = event["meta"]["interaction"]
+            require(decision["interaction_id"] == command["interaction_id"]
+                    and decision["action"] == command["action"] and decision["disposition"] == "applied"
+                    and decision["revision"] == command["expected_revision"] + 1, "worker applied the decision once")
         terminal = events[-1]["meta"]["interaction"]
         if parent:
             require(task_id != parent and terminal["parent_task_id"] == parent
@@ -142,9 +160,9 @@ def verify():
                     "summary refers to the completed translation revision")
         detail = request(STUDIO, f"/studio/tasks/{service}/{task_id}", token=os.environ["RELAYNA_STUDIO_OPERATOR_TOKEN"])
         require(detail["latest_status"]["event"]["event_id"] == events[-1]["event_id"]
-                and feedback[0]["event_id"] in {e["event_id"] for e in detail["history"]["events"]},
+                and {e["event_id"] for e in feedback} <= {e["event_id"] for e in detail["history"]["events"]},
                 "Studio sees the feedback and terminal events")
-        check_pricing(service, task_id)
+        check_pricing(service, task_id, len(commands))
         parent = task_id
         parent_revision = terminal["revision"]
     print("Interactive workflow passed")

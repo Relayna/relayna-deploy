@@ -13,7 +13,7 @@ x-example-env: &example-env
   SPOOLTAIL_WS_URL: ws://spooltail:7474/ws
   INTERACTIVE_AUTH_FILE: /run/interactive-auth/token
   INTERACTIVE_STATE_DIR: /state
-  INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-35}
+  INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-manual}
 
 x-example: &example
   image: ${RELAYNA_INTERACTIVE_EXAMPLES_IMAGE:-relayna-local/examples:interactive}
@@ -90,7 +90,7 @@ services:
       studio:
         condition: service_healthy
     environment:
-      INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-35}
+      INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-manual}
       RELAYNA_GATEWAY_ADMIN_TOKEN: ${RELAYNA_GATEWAY_ADMIN_TOKEN:?Run python3 build.py --init-env}
       RELAYNA_STUDIO_OPERATOR_TOKEN: ${RELAYNA_STUDIO_OPERATOR_TOKEN:?Run python3 build.py --init-env}
     volumes:

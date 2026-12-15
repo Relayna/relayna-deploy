@@ -363,7 +363,7 @@ class Coordinator:
                         or command.question_id
                     ):
                         raise HTTPException(422, "Choose a prompt or structured action")
-                    for reserved in ("answer", "approve", "cancel"):
+                    for reserved in ("answer", "approve", "finish", "cancel"):
                         actions.pop(reserved, None)
                     plan = await self.plan(
                         data.pop("prompt"), list(actions.values()), editing=True
@@ -372,6 +372,8 @@ class Coordinator:
                 action = data.get("action")
                 if not isinstance(action, str) or action not in actions:
                     raise HTTPException(422, "Choose an advertised action")
+                if action == "finish" and command.expected_revision is None:
+                    raise HTTPException(422, "Finish requires the displayed revision")
                 check_input(actions[action]["input_schema"], data.get("input"))
                 self.save(
                     "INSERT INTO commands VALUES(?,?,?,?,NULL)",

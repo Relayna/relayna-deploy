@@ -44,7 +44,10 @@ The coordinator sends that prompt and the available schemas to the OpenAI
 chat completions endpoint. The default model is `gpt-4.1-mini`. Set
 `PLANNER_MODEL` to use a different compatible model. This costs money.
 Use synthetic text. Structured requests bypass the planner. Answers,
-approval decisions and cancellation require explicit client operations.
+approval decisions, finishing and cancellation require explicit client operations.
+For an editable draft, send `action: finish`, `input: {}` and the displayed
+`expected_revision` only when `finish` is allowed. Wait for completion before
+using the result as a parent.
 
 Run the focused tests from the Deploy repository root.
 

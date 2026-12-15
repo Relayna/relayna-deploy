@@ -88,6 +88,7 @@ class CoordinatorTests(unittest.TestCase):
                         "title": service,
                         "input_schema": schema("text"),
                         "actions": [
+                            {"name": "finish", "input_schema": {"type": "object", "properties": {}}},
                             {"name": "edit", "input_schema": schema("value")},
                             {"name": "approve", "input_schema": schema("value")},
                         ],
@@ -256,8 +257,11 @@ class CoordinatorTests(unittest.TestCase):
         c = self.client()
         task = self.submit(c)
         self.plans.append({"action": "approve", "input": {"value": "yes"}})
+        self.plans.append({"action": "finish", "input": {}})
         for command in [
             {"prompt": "approve this"},
+            {"prompt": "finish this", "expected_revision": 0},
+            {"action": "finish", "input": {}},
             {"action": "unknown", "input": {}},
             {"action": "edit", "input": {"unrecognized": True}},
         ]:

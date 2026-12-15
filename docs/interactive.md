@@ -74,7 +74,17 @@ Expect `studio-migrate`, `interactive-init` and `interactive-provision` to exit 
 interactive_compose run --rm --no-deps interactive-provision verify
 ```
 
-Look for two task IDs and the final line `Interactive workflow passed`. The check starts a session, translates synthetic text, answers the worker's question using its current revision and question ID, then submits a distinct summary task using the completed result. It approves the summary. The translation normally stays editable for 35 seconds after the answer. Set `INTERACTIVE_WINDOW_SECONDS` before startup to adjust this.
+Look for two task IDs and the final line `Interactive workflow passed`. The check starts a session, translates synthetic text, answers the worker's question using its current revision and question ID, then submits a distinct summary task using the completed result. It approves the summary. By default the check finishes the displayed translation explicitly. With
+`INTERACTIVE_WINDOW_SECONDS=manual`, an ungated draft stays editable until you
+choose **Finish** or cancel. A running task with `result.text` and `finish` in
+`allowed_actions` is ready to review. Edits replace earlier work. Finish
+uses the displayed revision and the planner cannot choose it. Approval
+continues to withhold the result until the current revision is approved.
+
+Set `INTERACTIVE_WINDOW_SECONDS` to a nonnegative number before startup for
+automatic completion that many seconds after a draft is ready. Zero completes
+immediately. For live translation, disable any separate upstream feedback
+timer and allow concurrent requests so a replacement can start immediately.
 
 For each decision the check expects a durable 202 receipt, the same receipt on coordinator retry, one applied feedback event and a completed text result. It checks the matching event IDs in Studio and polls the Gateway usage ledger for a successful `POST /tasks/{task_id}/interactions` observation. The example fixed estimates are USD 0.02 for `translate` and USD 0.01 for `summarize`. Other routes have no configured charge. The coordinator caches a confirmed receipt. Repeating a request directly at Gateway can create another priced usage row.
 
@@ -100,7 +110,7 @@ services:
       - /absolute/private/planner.key:/run/planner.key:ro
 ```
 
-- For external translation, first register a compatible `translation-service` on **this disposable Gateway** and supply a virtual key scoped only to it. The worker submits child text tasks through Gateway. Keep provider credentials out of the worker.
+- For external translation, first register a compatible `translation-service` on **this disposable Gateway** and supply a virtual key scoped only to it. The worker submits child text tasks through Gateway. Keep provider credentials out of the worker. If the service needs feedback mode for multilingual output, add `TRANSLATION_STEERABLE: "1"` to the translator environment. This sends the full document in one child request when no glossary is set. Configure the upstream service to return its result immediately after translation.
 - For natural language routing, the planner key enables direct OpenAI calls from the coordinator. Prompts and service schemas can leave the machine and incur costs. Use synthetic text only.
 
 ## Stop and resume
