@@ -101,7 +101,7 @@ class InteractiveComposeTests(unittest.TestCase):
 
 
 class AdminRequestTests(unittest.TestCase):
-    def test_retry_only_unavailable_admin_reads(self):
+    def test_retry_only_unavailable_bootstrap_reads(self):
         path = "/admin-ui/admin/projects"
         for method, code, attempts in (("GET", 503, 5), ("POST", 503, 1), ("GET", 403, 1)):
             with self.subTest(method=method, code=code), patch("time.sleep") as sleep, patch(
@@ -118,7 +118,7 @@ class AdminRequestTests(unittest.TestCase):
         with patch("time.sleep"), patch("smoke.urlopen", side_effect=[
             HTTPError(preview.CONTROL, 503, "Unavailable", {}, None), response
         ]) as fetch:
-            smoke.request(preview.CONTROL, path)
+            smoke.request(preview.GATEWAY, "/services/translate/relayna/capabilities")
             self.assertEqual(fetch.call_count, 2)
 
 

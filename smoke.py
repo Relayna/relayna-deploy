@@ -25,9 +25,10 @@ def request(url, path, *, token=None, payload=None, method="GET", expected=200, 
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode()
     call = Request(url + path, data=data, headers=headers, method=method)
-    # Bootstrap can briefly exhaust the control plane's connection pool.
+    # Bootstrap can transiently exhaust Gateway capacity on either listener.
     # Never retry a write, especially one that might have issued a key.
-    retries = 4 if method == "GET" and path.startswith("/admin-ui/admin/") else 0
+    discovery = path.startswith("/services/") and path.endswith("/relayna/capabilities")
+    retries = 4 if method == "GET" and (path.startswith("/admin-ui/admin/") or discovery) else 0
     for attempt in range(retries + 1):
         try:
             response = urlopen(call, timeout=15)
