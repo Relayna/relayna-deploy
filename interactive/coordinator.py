@@ -36,6 +36,8 @@ PLANNER = "https://api.openai.com/v1/chat/completions"
 class Coordinator:
     def __init__(self, state: Path, keys: Path, client: httpx.AsyncClient):
         self.keys, self.client = keys, client
+        # Gateway can verify two cold service keys at once across the preview.
+        self.discovery_slots = asyncio.Semaphore(2)
         state.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(state / "sessions.sqlite")
         self.db.row_factory = sqlite3.Row
@@ -136,10 +138,15 @@ class Coordinator:
 
     async def catalog(self):
         async def discover(name):
-            try:
-                return await self.describe(name)
-            except HTTPException:
-                return None
+            for attempt in range(2):
+                try:
+                    async with self.discovery_slots:
+                        return await self.describe(name)
+                except HTTPException as exc:
+                    if attempt or exc.status_code != 503:
+                        return None
+                    # Release the slot before retrying a transient read.
+                    await asyncio.sleep(0.25)
 
         discovered = await asyncio.gather(
             *(
