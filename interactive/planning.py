@@ -272,11 +272,24 @@ async def plan_turn(coord, state, text, *, workflows=False):
             except ValidationError:
                 raise HTTPException(422, "Invalid workflow plan") from None
             for node in graph.nodes:
+                # Some planners emit a required schema field as a blank placeholder.
+                # Only the coordinator can fill this field from a dependency.
+                if node.depends_on and node.payload.get("text") in ("", None):
+                    node.payload.pop("text", None)
                 for field in ("text", "query"):
-                    if field in node.payload:
-                        value = node.payload[field]
-                        if not isinstance(value, str) or not value.strip() or value not in text:
-                            raise HTTPException(422, "Use only the supplied source text and queries")
+                    if field not in node.payload:
+                        continue
+                    value = node.payload[field]
+                    if isinstance(value, str) and value.strip():
+                        if value in text:
+                            continue
+                        if field == "query":
+                            # Preserve the actual source spelling, never send an invented query.
+                            match = re.search(re.escape(value.strip()), text, re.IGNORECASE)
+                            if match:
+                                node.payload[field] = match[0]
+                                continue
+                    raise HTTPException(422, "Use only the supplied source text and queries")
             return graph, None
         if set(plan) == {"steps"}:
             steps = plan["steps"]

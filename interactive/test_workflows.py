@@ -158,6 +158,24 @@ class WorkflowTests(ConversationFixture):
         self.send(422, workflow={"nodes": [a]}, text="mixed")
         self.assertFalse(self.tasks)
 
+    def test_planned_join_uses_source_spelling_and_actual_parent_results(self):
+        (self.root / "model").write_text("private-model-file")
+        os.environ["PLANNER_KEY_FILE"] = str(self.root / "model")
+        a = node("a", "search", query="Solar Power")
+        b = node("b", "search", query="wind")
+        request = "Look up solar power and wind concurrently and summarize the results"
+        self.plans.append({"workflow": {"nodes": [a, b, node("c", "summarize", ["a", "b"], text="fake")]}})
+        self.send(422, text=request)
+        self.assertFalse(self.tasks)
+        self.plans.append({"workflow": {"nodes": [a, b, node("c", "summarize", ["a", "b"], text="")]}})
+        self.send(text=request)
+        detail = self.wait(active="summarize")
+        first, second, join = detail["workflow"]["nodes"]
+        self.assertEqual(first["payload"]["query"], "solar power")
+        self.assertEqual(second["payload"]["query"], "wind")
+        self.assertNotIn("text", join["payload"])
+        self.assertTrue(self.tasks[join["task_id"]]["text"])
+
     def test_optional_planner_uses_same_guards(self):
         (self.root / "model").write_text("private-model-file")
         os.environ["PLANNER_KEY_FILE"] = str(self.root / "model")

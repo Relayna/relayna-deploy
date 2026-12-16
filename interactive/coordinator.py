@@ -181,7 +181,10 @@ class Coordinator:
                     "Use 1-12 nodes with distinct short alphanumeric IDs starting with a letter. "
                     "Only use listed services. Copy queries and root text exactly from the request. "
                     "Each dependent must accept text. Always omit its text, supplied from the completed "
-                    "dependencies in order. Never use a graph for a review or supply parent metadata."
+                    "dependencies in order. Omit text even when the input schema requires it. "
+                    "Do not insert placeholders, node names or template strings in the payload. "
+                    "A filter taking input from node a has payload {} and depends_on [\"a\"]. "
+                    "Never use a graph for a review or supply parent metadata."
                 )
         if child:
             goal += " Omit text. The server supplies the parent result."
