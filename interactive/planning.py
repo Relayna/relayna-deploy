@@ -308,11 +308,16 @@ async def plan_turn(coord, state, text, *, workflows=False):
     return result, None
 
 
-async def plan_edit(coord, details, allowed, text):
+async def plan_edit(coord, details, allowed, text, *, native_only=False):
     actions = {a["name"]: a for a in details["interaction"]["actions"] if a["name"] in allowed}
     if "message" not in actions:
         raise HTTPException(409, "This task cannot receive messages")
     action, data = "message", {"text": text}
+    # Advanced workers have the draft and revision history needed to interpret
+    # the entire request. A single proposed action would discard that context.
+    if native_only:
+        check_input(actions[action]["input_schema"], data)
+        return action, data
     edits = {
         name: actions[name]
         for name in ("change_tone", "change_language", "set_length", "update_glossary")
@@ -321,8 +326,10 @@ async def plan_edit(coord, details, allowed, text):
     # Leave questions, scoped edits, restoration, decisions and the worker's own
     # command syntax intact. Only the user's words and edit schemas reach the model.
     native = re.search(
-        r"\b(?:paragraph|preview|previous|board|undo|restore|clarify|finish|approve|cancel|pause|resume|stop|continue|review)\b"
-        r"|^(?:please )?(?:why|what|how|which|explain|translate|change language to|switch to|keep|prefer|ask me)\b"
+        r"\b(?:paragraph|opening|introduction|conclusion|section|sentence|heading|preview|previous|original|"
+        r"version|revision|v\d+|earlier|board|undo|restore|clarify|finish|approve|cancel|pause|resume|stop|"
+        r"continue|review|why|what|how|which|explain|and|then|also|but|while)\b|[?;\n]|[.!]\s"
+        r"|^(?:please )?(?:translate|change language to|switch to|keep|prefer|ask me)\b"
         r"|^(?:make (?:it )?|use )?(?:formal|casual|neutral|\d+ bullets?)[.!]?$|^use .+ (?:for|instead of) ",
         text,
         re.IGNORECASE,

@@ -322,7 +322,9 @@ class Conversations:
             or meta["revision"] < 0
         ):
             raise HTTPException(409, "Use this task's available controls")
-        action, data = await plan_edit(self.coord, details, meta["allowed_actions"], text)
+        action, data = await plan_edit(
+            self.coord, details, meta["allowed_actions"], text, native_only=self.workflows
+        )
         state["command_task"] = active["task_id"]
         state["command"] = {
             "interaction_id": str(uuid4()),

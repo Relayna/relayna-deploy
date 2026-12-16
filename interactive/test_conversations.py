@@ -45,6 +45,7 @@ def descriptor(service):
         "finish": form(),
         "restore": form("content_revision", content_revision=INTEGER),
         "change_tone": form("tone", tone=STRING),
+        "update_glossary": form("source", "replacement", source=STRING, replacement=STRING),
     }
     return {
         "feature_flags": ["relayna.interactions.v1", "relayna.conversation.v1"],
@@ -77,7 +78,7 @@ def snapshot(task, text, *, status="completed", revision=2, content=2, partial=F
                 "revision": revision,
                 "allowed_actions": []
                 if status == "completed"
-                else ["message", "change_tone"] + ([] if partial else ["finish"]),
+                else ["message", "change_tone", "update_glossary"] + ([] if partial else ["finish"]),
             },
             "conversation": {"content_revision": content, "partial": partial},
         },
@@ -372,6 +373,19 @@ class ConversationTests(ConversationFixture):
         self.send(decision="continue")
         self.wait(active="translate")
         self.assertEqual(len(self.tasks), 2)
+
+    def test_legacy_planner_preserves_scoped_compound_and_explanatory_messages(self):
+        (self.root / "model").write_text("private-model-file")
+        os.environ["PLANNER_KEY_FILE"] = str(self.root / "model")
+        self.send(text="Translate equity into Thai")
+        self.wait(active="translate")
+        for message in ("Rewrite the opening", "Bring back v1", "Go back to revision 3",
+                        "Make it shorter and more formal", "Please first explain that wording"):
+            self.send(text=message)
+            self.wait()
+            self.assertEqual(self.edits[-1]["action"], "message")
+            self.assertEqual(self.edits[-1]["input"], {"text": message})
+        self.assertFalse(self.prompts)
 
     def test_constrained_planner_and_edits(self):
         (self.root / "model").write_text("private-model-file")

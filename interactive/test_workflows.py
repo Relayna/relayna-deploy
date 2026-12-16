@@ -32,6 +32,26 @@ class WorkflowTests(ConversationFixture):
             time.sleep(0.01)
         self.fail(detail)
 
+    def test_advanced_edits_always_preserve_the_entire_message(self):
+        (self.root / "model").write_text("private-model-file")
+        os.environ["PLANNER_KEY_FILE"] = str(self.root / "model")
+        self.plans.append({"action": "update_glossary", "input": {"source": "equity", "replacement": "X"}})
+        self.send(text="Translate equity into Thai")
+        self.wait(active="translate")
+        for message in (
+            (
+                "I preferred the introduction from the first version. Bring that back, keep everything else, "
+                "and explain why you translated equity that way."
+            ),
+            "Could you make it sound more professional",
+        ):
+            self.send(text=message)
+            self.wait()
+            self.assertEqual(self.edits[-1]["action"], "message")
+            self.assertEqual(self.edits[-1]["expected_revision"], 2)
+            self.assertEqual(self.edits[-1]["input"], {"text": message})
+        self.assertFalse(self.prompts)
+
     def test_parallel_search_rerun_and_cancel(self):
         self.assertTrue(self.client.get("/api/services").json()["workflows_enabled"])
         turn = {"text": PARALLEL, "turn_id": uid()}

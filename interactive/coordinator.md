@@ -162,8 +162,11 @@ credentials. It can propose up to six steps using advertised read-only
 services. With workflows enabled it can also propose a graph under the
 same bounds and validation as structured turns. Root text and queries must
 appear in the request. Source review stays on the sequential path.
-Active task paraphrases can select only tone, language, glossary
-or length edits allowed at the current revision. Answers,
+In workflow mode the coordinator sends the full active-draft message to the
+worker with the current revision. The worker can interpret the request against
+its own draft history. In the smaller conversation profile the planner can
+propose simple tone, language, glossary or length edits. Scoped changes,
+compound requests and explanations stay as messages. Answers,
 approval decisions, finishing and cancellation require explicit client operations.
 For an editable draft, send `action: finish`, `input: {}` and the displayed
 `expected_revision` only when `finish` is allowed. Wait for completion before
