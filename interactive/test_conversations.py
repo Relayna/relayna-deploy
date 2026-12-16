@@ -84,7 +84,9 @@ def snapshot(task, text, *, status="completed", revision=2, content=2, partial=F
     }
 
 
-class ConversationTests(unittest.TestCase):
+class ConversationFixture(unittest.TestCase):
+    workflows = False
+
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(tmp)
@@ -95,13 +97,15 @@ class ConversationTests(unittest.TestCase):
                 os.environ,
                 GATEWAY_URL="http://gateway",
                 INTERACTIVE_CONVERSATION="1",
+                INTERACTIVE_WORKFLOWS="1" if self.workflows else "0",
+                CONVERSATION_IDLE_SECONDS="1800",
                 INTERACTIVE_STATE_DIR=tmp,
                 INTERACTIVE_KEYS_DIR=tmp,
                 INTERACTIVE_ORIGIN="http://testserver",
                 PLANNER_KEY_FILE="",
             )
         )
-        self.enterContext(patch("conversations.POLL_SECONDS", 0.02))
+        self.enterContext(patch("watching.RETRY_SECONDS", 0.02))
         factory = httpx.AsyncClient
         self.enterContext(
             patch(
@@ -117,6 +121,9 @@ class ConversationTests(unittest.TestCase):
         self.plans, self.prompts = [], []
         self.timeout = self.gap = False
         self.attempts = []
+        self.cursors = []
+        self.cancelled = []
+        self.reads = []
         self.client = self.open()
         self.create = {"conversation_id": self.cid, "title": "Test"}
         self.assertEqual(self.client.post("/api/conversations", json=self.create).json(), self.create)
@@ -156,6 +163,7 @@ class ConversationTests(unittest.TestCase):
         task = tail[0]
         events = self.events[task]
         if route == "status":
+            self.reads.append(task)
             return httpx.Response(200, json={"task_id": task, "event": events[-1]})
         if route == "history":
             after = request.url.params.get("after")
@@ -164,13 +172,17 @@ class ConversationTests(unittest.TestCase):
             start = [e["event_id"] for e in events].index(after) + 1 if after else 0
             return httpx.Response(200, json={"task_id": task, "events": events[start : start + 1]})
         if route == "events":
-            self.cursor = request.headers.get("Last-Event-ID")
+            self.cursors.append(request.headers.get("Last-Event-ID"))
             event = events[-1]
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream; charset=utf-8"},
                 text=f"id: {event['event_id']}\nevent: status\ndata: {json.dumps(event)}\n\n",
             )
+        if tail[1] == "cancel":
+            self.cancelled.append(task)
+            events.append(snapshot(task, "", status="cancelled"))
+            return httpx.Response(202, json={"task_id": task})
         self.assertEqual(tail[1], "interactions")
         self.edits.append(body)
         key = body["interaction_id"]
@@ -215,6 +227,13 @@ class ConversationTests(unittest.TestCase):
             json={"interaction_id": uid(), "action": "finish", "input": {}, "expected_revision": 2},
         )
         self.assertEqual(response.status_code, 202)
+
+
+class ConversationTests(ConversationFixture):
+    def test_disabled_workflows(self):
+        self.assertFalse(self.client.get("/api/services").json()["workflows_enabled"])
+        self.send(422, workflow={"nodes": [{"id": "root", "service": "search", "payload": {"query": "x"}}]})
+        self.assertFalse(self.tasks)
 
     def test_private_idempotent_turns_and_context(self):
         c = self.client
@@ -308,7 +327,7 @@ class ConversationTests(unittest.TestCase):
         c = self.client
         self.assertEqual(c.get(url + "/events", headers=self.other).status_code, 404)
         stream = c.get(url + "/events", headers={"Last-Event-ID": "previous"})
-        self.assertEqual(self.cursor, "previous")
+        self.assertIn("previous", self.cursors)
         self.assertEqual(json.loads(stream.text.split("data: ")[1]), self.events[task][-1])
         for action, data in [("message", {"text": "Why?"}), ("restore", {"content_revision": 1})]:
             response = c.post(

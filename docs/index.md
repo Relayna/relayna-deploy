@@ -7,6 +7,7 @@ Relayna Deploy packages a single-node development stack. Choose the smallest pro
 | Developer | Submit work directly to the SDK and read Spooltail history | [Developer override](compose.md#developer) | [Developer values](helm.md#render-without-a-cluster) |
 | Observable agents | Register the SDK and inspect tasks in Studio | [Studio profile](compose.md#observable-agents) | [Observable values](helm.md#render-without-a-cluster) |
 | Governed platform | Test authentication, retry, replay, cancellation responses and task usage | [Gateway and Studio](compose.md#governed-platform) | [Chart defaults](helm.md#render-without-a-cluster) |
+| Workflow preview | Join two searches in a report and replace one branch | [Local workflow setup](interactive.md#run-the-workflow-preview) | Compose only |
 | Interactive preview | Answer questions and approve a summary of a completed translation | [Companion images and overlay](interactive.md) | Compose only |
 | Secure autonomous agents | Run a handler under [Cell](cell.md) supervision | [Cell override](cell.md#select-the-overlay) on Linux | Separate supervisor |
 

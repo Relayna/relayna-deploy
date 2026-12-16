@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
@@ -17,11 +18,11 @@ DEPLOY = Path(__file__).resolve().parents[1]
 class InteractiveComposeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("docker"), "Docker is needed to render Compose")
     def test_preview_keeps_workers_and_credentials_private(self):
-        for conversation in (False, True):
-            with self.subTest(conversation=conversation):
-                self.check_preview(conversation)
+        for conversation, workflows in ((False, False), (True, False), (True, True)):
+            with self.subTest(conversation=conversation, workflows=workflows):
+                self.check_preview(conversation, workflows)
 
-    def check_preview(self, conversation):
+    def check_preview(self, conversation, workflows):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "RELAYNA_", "INTERACTIVE_"))}
         env.update(RELAYNA_DB_PASSWORD="test", RELAYNA_GATEWAY_ADMIN_TOKEN="test",
                    RELAYNA_STUDIO_OPERATOR_TOKEN="test", RELAYNA_COORDINATOR_PORT="22643")
@@ -29,10 +30,15 @@ class InteractiveComposeTests(unittest.TestCase):
         if conversation:
             env["INTERACTIVE_CONVERSATION"] = "1"
             workers.update(("search", "filter"))
+        env["WORKER_WAKE"] = str(int(workflows))
+        if workflows:
+            env.update(INTERACTIVE_WORKFLOWS="1", CONVERSATION_IDLE_SECONDS="90")
+            workers.add("report")
         spec = json.loads(subprocess.check_output(
             ["docker", "compose", "--env-file", os.devnull, "-f", "compose.yaml",
              "-f", "profiles/interactive.compose.yaml", "--profile", "gateway", "--profile", "studio",
-             *(["--profile", "conversation"] if conversation else []), "config", "--format", "json"], env=env, cwd=DEPLOY, text=True,
+             *(["--profile", "conversation"] if conversation else []),
+             *(["--profile", "workflows"] if workflows else []), "config", "--format", "json"], env=env, cwd=DEPLOY, text=True,
         ))
         services = spec["services"]
         self.assertEqual(spec["name"], "relayna-interactive")
@@ -46,10 +52,15 @@ class InteractiveComposeTests(unittest.TestCase):
                          "studio", "studio-backend", "studio-migrate", "interactive-init", "interactive-provision",
                          "coordinator"} | ({"fixture"} if conversation else set()))
         self.assertEqual(set(spec["volumes"]), {"postgres-data", "spooltail-data", "coordinator-state",
-                         "interactive-keys", "translate-auth", "summarize-auth", "filter-auth", "search-auth"}
+                         "interactive-keys", "translate-auth", "summarize-auth", "filter-auth", "search-auth", "report-auth"}
                          | {w + "-state" for w in workers})
         for name in ("interactive-init", "interactive-provision", "coordinator"):
             self.assertEqual(services[name]["environment"]["INTERACTIVE_CONVERSATION"], str(int(conversation)))
+            self.assertEqual(services[name]["environment"]["INTERACTIVE_WORKFLOWS"], str(int(workflows)))
+        if workflows:
+            self.assertEqual(services["report"]["environment"]["REST_CONFIG"], "/app/rest.json")
+            self.assertEqual(services["report"]["depends_on"]["fixture"]["condition"], "service_healthy")
+            self.assertEqual(services["coordinator"]["environment"]["CONVERSATION_IDLE_SECONDS"], "90")
         self.assertEqual(services["spooltail"]["environment"]["SPOOLTAIL_WAKE_DEFERRED"], str(int(conversation)))
         if conversation:
             fixture = services["fixture"]
@@ -87,6 +98,7 @@ class InteractiveComposeTests(unittest.TestCase):
                 self.assertEqual(set(mounts), {"/state", "/run/interactive-keys", "/ui"})
                 prerequisite = "interactive-provision"
             else:
+                self.assertEqual(config["WORKER_WAKE"], str(int(workflows)))
                 self.assertEqual(config["INTERACTIVE_SERVICE"], name)
                 self.assertEqual(config["SPOOLTAIL_TARGET"], "spooltail:7443")
                 self.assertEqual(config["SPOOLTAIL_WS_URL"], "ws://spooltail:7474/ws")
@@ -128,8 +140,8 @@ class InteractiveProvisionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.enterContext(patch.object(preview, "RUN", self.root))
-        self.enterContext(patch.object(preview.secrets, "token_hex", side_effect=["first-test-token", "second-test-token", "third", "fourth"]))
-        self.enterContext(patch.dict(os.environ, INTERACTIVE_CONVERSATION="0", RELAYNA_GATEWAY_ADMIN_TOKEN="admin", RELAYNA_STUDIO_OPERATOR_TOKEN="operator"))
+        self.enterContext(patch.object(preview.secrets, "token_hex", side_effect=["first-test-token", "second-test-token", "third", "fourth", "fifth"]))
+        self.enterContext(patch.dict(os.environ, INTERACTIVE_CONVERSATION="0", INTERACTIVE_WORKFLOWS="0", RELAYNA_GATEWAY_ADMIN_TOKEN="admin", RELAYNA_STUDIO_OPERATOR_TOKEN="operator"))
         for service in preview.PRICES:
             preview.auth_file(service).parent.mkdir()
         self.records = {key: [] for key in ("projects", "policy-layers", "services", "keys")}
@@ -222,6 +234,41 @@ class InteractiveProvisionTests(unittest.TestCase):
         self.records["services"][0]["access"].pop("relayna_conversation")
         with self.assertRaisesRegex(RuntimeError, "registration"):
             preview.provision()
+
+    def test_workflow_registration(self):
+        os.environ.update(INTERACTIVE_CONVERSATION="1", INTERACTIVE_WORKFLOWS="1")
+        for service in preview.TASK_PRICES | preview.WORKFLOW_PRICES:
+            preview.auth_file(service).parent.mkdir()
+        for _ in range(2):
+            preview.initialize()
+            preview.provision()
+        self.assertEqual([len(rows) for rows in self.records.values()], [5] * 4)
+        self.assertEqual(self.records["keys"][-1]["service_names"], ["report"])
+        self.assertEqual(self.records["services"][-1]["endpoint_pricing_rules"], [{
+            "method": "POST", "path_template": "/tasks", "cost_mode": "fixed", "estimated_cost_usd": 0.003,
+        }])
+
+    def test_workflow_smoke_reads_full_sse_snapshots(self):
+        os.environ.update(INTERACTIVE_CONVERSATION="1", INTERACTIVE_WORKFLOWS="1")
+        def events(generation):
+            nodes = [
+                {"id": name, "task_id": f"{name}~{generation}", "generation": generation}
+                for name in ("a", "join")
+            ] + [{"id": "b", "task_id": "b~1", "generation": 1}]
+            body = json.dumps({"workflow": {"status": "completed", "nodes": nodes}})
+            return BytesIO(b': keepalive\n\ndata: {"workflow":{"status":"running"}}\n\n' +
+                           f"data: {body}\n\n".encode())
+
+        results = [{"events": [{"result": {"text": f"# Energy\n{q} and wind"}}]} for q in ("solar", "hydro")]
+        with patch.object(preview, "request", side_effect=[{}, {}, {}, *results]) as api, patch.object(
+            preview, "urlopen", side_effect=[events(1), events(2)]
+        ) as streams, patch.object(preview, "check_pricing") as pricing:
+            preview.verify_workflows()
+            self.assertEqual(pricing.call_count, 2)
+            session = api.call_args_list[0].kwargs["headers"]["X-Demo-Session"]
+            for args in streams.call_args_list:
+                self.assertEqual(args.args[0].get_header("X-demo-session"), session)
+                self.assertTrue(args.args[0].full_url.endswith("/events"))
 
     def test_rejects_drift_without_reissuing_keys(self):
         preview.initialize()

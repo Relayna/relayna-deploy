@@ -5,3 +5,5 @@
 !interactive/coordinator.py
 !interactive/conversations.py
 !interactive/planning.py
+!interactive/workflows.py
+!interactive/watching.py

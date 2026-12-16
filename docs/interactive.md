@@ -96,6 +96,37 @@ Expect `Conversation workflow passed`. With a conversation UI mounted, try “Se
 
 The four registrations enable Gateway conversation validation in addition to task access. Each worker has its own upstream credential, volume and virtual key. The example prices for `POST /tasks` are USD 0.005 for search and USD 0.002 for filter. Translation and summary retain the interaction prices below. The coordinator stores the conversation and pending steps on its existing private volume. Stop this project with `conversation_compose down` and use the same function and environment to resume.
 
+## Run the workflow preview
+
+Use a **fresh disposable project** with the companion `feat/advanced-conversations` revisions and unused loopback ports. Follow the image build steps above, including the updated Examples fixture, `search.json` and `rest.json`. Keep the ordinary source lock unchanged. This mode requires both conversation and workflow settings, both profiles and manual finish. Leave optional flags unset for the smaller profiles.
+
+```sh
+python3 build.py --init-env
+mkdir -p .local/interactive-ui
+export INTERACTIVE_CONVERSATION=1 INTERACTIVE_WORKFLOWS=1
+export INTERACTIVE_WINDOW_SECONDS=manual WORKER_WAKE=1
+export CONVERSATION_IDLE_SECONDS=1800
+workflow_compose() {
+  docker compose -p relayna-workflows -f compose.yaml -f profiles/interactive.compose.yaml \
+    --profile gateway --profile studio --profile conversation --profile workflows "$@"
+}
+workflow_compose config --services | sort
+workflow_compose up -d --wait --wait-timeout 240
+workflow_compose ps -a
+```
+
+Expect 17 services. The new `report` worker uses `REST_CONFIG=/app/rest.json` to send text and an optional title to the private read-only fixture at `http://fixture:8080/report`. It returns formatted text. The example Gateway estimate is USD 0.003 per report submission. The extra worker gets its own upstream credential, scoped virtual key and private state. Only Gateway, Studio and the coordinator publish ports. The Helm chart has no workflow services, ports or storage.
+
+The following **submits five fixture tasks** on your disposable project. It joins solar and wind searches in a report, replaces solar with hydro and checks that only the changed search and report run again. It reads conversation events and verifies both reports and their Gateway prices.
+
+```sh
+workflow_compose run --rm --no-deps interactive-provision verify-workflows
+```
+
+Expect `Parallel workflow passed`. With a compatible UI, try “Search for solar energy and wind energy in parallel, then summarize both in 3 bullets”. Both searches can run at once. The summary stays editable until **Finish**. Replace one query to cancel the stale draft and get a fresh summary using the other result. A workflow can also take a structured graph without a model. Use the optional planner for other parallel requests. Complete any source review separately before starting parallel work.
+
+The coordinator watches Gateway task events even when the UI disconnects. The worker option `WORKER_WAKE=1` uses deferred broker wake-ups for feedback and cancellation. Conversation mode enables the corresponding broker setting. After `CONVERSATION_IDLE_SECONDS` (a positive integer, default 1800) without a new turn or current task interaction, watching and scheduling pause. Already submitted tasks can still finish. Reconnect and choose **Resume** to restore the watches, or cancel a running workflow. Reads leave the deadline unchanged. Stop with `workflow_compose down`, preserving the volumes and environment for restart.
+
 ## Verify the workflow
 
 **This submits two tasks.** Run only against the disposable project you just started.
@@ -149,4 +180,4 @@ services:
 interactive_compose down
 ```
 
-Keep the generated `.env` and all project volumes together. PostgreSQL and Spooltail hold stack data. The two-worker preview adds three private state volumes, four credential volumes (two reserved and empty) and a virtual key volume. Conversation mode uses all four credential volumes and adds search and filter state, for twelve volumes in total. Repeat the same `up` command to resume. If a stored registration, policy, price or key differs, inspect the failed job with `interactive_compose logs interactive-provision` and check the selected project and images. Avoid replacing individual volumes or printing secrets. For a full reset, `interactive_compose down -v` permanently deletes the project's volumes, credentials and tasks. Use it only when retiring your own disposable run.
+Keep the generated `.env` and all project volumes together. PostgreSQL and Spooltail hold stack data. The two-worker preview adds three private state volumes, five credential volumes (three reserved and empty) and a virtual key volume. Conversation mode uses four credentials and adds search and filter state, for thirteen volumes in total. Workflow mode uses all five credentials and adds report state, for fourteen volumes in total. Repeat the same `up` command to resume. If a stored registration, policy, price or key differs, inspect the failed job with `interactive_compose logs interactive-provision` and check the selected project and images. Avoid replacing individual volumes or printing secrets. For a full reset, `interactive_compose down -v` permanently deletes the project's volumes, credentials and tasks. Use it only when retiring your own disposable run.

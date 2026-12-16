@@ -5,11 +5,12 @@ x-studio-preview: &studio-preview
   image: ${RELAYNA_STUDIO_BACKEND_IMAGE:-relayna-local/studio-backend:interactive}
   pull_policy: never
   environment:
-    RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS: sdk,gateway,translate,summarize${INTERACTIVE_CONVERSATION:+,search,filter}
+    RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS: sdk,gateway,translate,summarize${INTERACTIVE_CONVERSATION:+,search,filter}${INTERACTIVE_WORKFLOWS:+,report}
     RELAYNA_STUDIO_GATEWAY_SERVICE_MAP: >-
-      {"reference":"reference","translate":"translate","summarize":"summarize"${INTERACTIVE_CONVERSATION:+,"search":"search","filter":"filter"}}
+      {"reference":"reference","translate":"translate","summarize":"summarize"${INTERACTIVE_CONVERSATION:+,"search":"search","filter":"filter"}${INTERACTIVE_WORKFLOWS:+,"report":"report"}}
 
 x-example-env: &example-env
+  WORKER_WAKE: ${WORKER_WAKE:-0}
   SPOOLTAIL_TARGET: spooltail:7443
   SPOOLTAIL_WS_URL: ws://spooltail:7474/ws
   INTERACTIVE_AUTH_FILE: /run/interactive-auth/token
@@ -58,11 +59,13 @@ services:
     command: [python, preview.py, init]
     environment:
       INTERACTIVE_CONVERSATION: ${INTERACTIVE_CONVERSATION:-0}
+      INTERACTIVE_WORKFLOWS: ${INTERACTIVE_WORKFLOWS:-0}
     volumes:
       - translate-auth:/run/translate-auth
       - summarize-auth:/run/summarize-auth
       - search-auth:/run/search-auth
       - filter-auth:/run/filter-auth
+      - report-auth:/run/report-auth
 
   translate:
     <<: *example
@@ -122,6 +125,24 @@ services:
       - filter-auth:/run/interactive-auth:ro
       - filter-state:/state
 
+  report:
+    <<: *example
+    profiles: [workflows]
+    environment:
+      <<: *example-env
+      INTERACTIVE_SERVICE: report
+      REST_CONFIG: /app/rest.json
+    depends_on:
+      interactive-init:
+        condition: service_completed_successfully
+      spooltail:
+        condition: service_started
+      fixture:
+        condition: service_healthy
+    volumes:
+      - report-auth:/run/interactive-auth:ro
+      - report-state:/state
+
   interactive-provision:
     <<: *coordinator
     entrypoint: [python, preview.py]
@@ -137,12 +158,16 @@ services:
       filter:
         condition: service_healthy
         required: false
+      report:
+        condition: service_healthy
+        required: false
       gateway:
         condition: service_started
       studio:
         condition: service_healthy
     environment:
       INTERACTIVE_CONVERSATION: ${INTERACTIVE_CONVERSATION:-0}
+      INTERACTIVE_WORKFLOWS: ${INTERACTIVE_WORKFLOWS:-0}
       INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-manual}
       RELAYNA_GATEWAY_ADMIN_TOKEN: ${RELAYNA_GATEWAY_ADMIN_TOKEN:?Run python3 build.py --init-env}
       RELAYNA_STUDIO_OPERATOR_TOKEN: ${RELAYNA_STUDIO_OPERATOR_TOKEN:?Run python3 build.py --init-env}
@@ -151,6 +176,7 @@ services:
       - summarize-auth:/run/summarize-auth:ro
       - search-auth:/run/search-auth:ro
       - filter-auth:/run/filter-auth:ro
+      - report-auth:/run/report-auth:ro
       - interactive-keys:/run/interactive-keys
 
   coordinator:
@@ -161,6 +187,8 @@ services:
     environment:
       GATEWAY_URL: http://gateway:8080
       INTERACTIVE_CONVERSATION: ${INTERACTIVE_CONVERSATION:-0}
+      INTERACTIVE_WORKFLOWS: ${INTERACTIVE_WORKFLOWS:-0}
+      CONVERSATION_IDLE_SECONDS: ${CONVERSATION_IDLE_SECONDS:-1800}
       INTERACTIVE_KEYS_DIR: /run/interactive-keys
       INTERACTIVE_STATE_DIR: /state
       INTERACTIVE_STATIC_DIR: /ui
@@ -188,3 +216,5 @@ volumes:
   filter-auth:
   search-state:
   filter-state:
+  report-auth:
+  report-state:
