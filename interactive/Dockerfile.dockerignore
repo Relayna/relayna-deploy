@@ -3,3 +3,5 @@
 !interactive/requirements.txt
 !interactive/preview.py
 !interactive/coordinator.py
+!interactive/conversations.py
+!interactive/planning.py

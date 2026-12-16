@@ -5,8 +5,9 @@ x-studio-preview: &studio-preview
   image: ${RELAYNA_STUDIO_BACKEND_IMAGE:-relayna-local/studio-backend:interactive}
   pull_policy: never
   environment:
-    RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS: sdk,gateway,translate,summarize
-    RELAYNA_STUDIO_GATEWAY_SERVICE_MAP: '{"reference":"reference","translate":"translate","summarize":"summarize"}'
+    RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS: sdk,gateway,translate,summarize${INTERACTIVE_CONVERSATION:+,search,filter}
+    RELAYNA_STUDIO_GATEWAY_SERVICE_MAP: >-
+      {"reference":"reference","translate":"translate","summarize":"summarize"${INTERACTIVE_CONVERSATION:+,"search":"search","filter":"filter"}}
 
 x-example-env: &example-env
   SPOOLTAIL_TARGET: spooltail:7443
@@ -38,6 +39,8 @@ services:
   gateway:
     image: ${RELAYNA_GATEWAY_IMAGE:-relayna-local/gateway:interactive}
   spooltail:
+    environment:
+      SPOOLTAIL_WAKE_DEFERRED: ${INTERACTIVE_CONVERSATION:-0}
     image: ${RELAYNA_SPOOLTAIL_IMAGE:-relayna-local/spooltail:interactive}
   sdk:
     image: ${RELAYNA_SDK_IMAGE:-relayna-local/sdk:interactive}
@@ -53,9 +56,13 @@ services:
     <<: *coordinator
     network_mode: none
     command: [python, preview.py, init]
+    environment:
+      INTERACTIVE_CONVERSATION: ${INTERACTIVE_CONVERSATION:-0}
     volumes:
       - translate-auth:/run/translate-auth
       - summarize-auth:/run/summarize-auth
+      - search-auth:/run/search-auth
+      - filter-auth:/run/filter-auth
 
   translate:
     <<: *example
@@ -76,6 +83,45 @@ services:
       - summarize-auth:/run/interactive-auth:ro
       - summarize-state:/state
 
+  fixture:
+    image: ${RELAYNA_INTERACTIVE_EXAMPLES_IMAGE:-relayna-local/examples:interactive}
+    pull_policy: never
+    profiles: [conversation]
+    command: [uvicorn, fixture:app, --host, 0.0.0.0, --port, "8080", --no-access-log]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  search:
+    <<: *example
+    profiles: [conversation]
+    environment:
+      <<: *example-env
+      INTERACTIVE_SERVICE: search
+      SEARCH_CONFIG: /app/search.json
+    depends_on:
+      interactive-init:
+        condition: service_completed_successfully
+      spooltail:
+        condition: service_started
+      fixture:
+        condition: service_healthy
+    volumes:
+      - search-auth:/run/interactive-auth:ro
+      - search-state:/state
+
+  filter:
+    <<: *example
+    profiles: [conversation]
+    environment:
+      <<: *example-env
+      INTERACTIVE_SERVICE: filter
+    volumes:
+      - filter-auth:/run/interactive-auth:ro
+      - filter-state:/state
+
   interactive-provision:
     <<: *coordinator
     entrypoint: [python, preview.py]
@@ -85,17 +131,26 @@ services:
         condition: service_healthy
       summarize:
         condition: service_healthy
+      search:
+        condition: service_healthy
+        required: false
+      filter:
+        condition: service_healthy
+        required: false
       gateway:
         condition: service_started
       studio:
         condition: service_healthy
     environment:
+      INTERACTIVE_CONVERSATION: ${INTERACTIVE_CONVERSATION:-0}
       INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-manual}
       RELAYNA_GATEWAY_ADMIN_TOKEN: ${RELAYNA_GATEWAY_ADMIN_TOKEN:?Run python3 build.py --init-env}
       RELAYNA_STUDIO_OPERATOR_TOKEN: ${RELAYNA_STUDIO_OPERATOR_TOKEN:?Run python3 build.py --init-env}
     volumes:
       - translate-auth:/run/translate-auth:ro
       - summarize-auth:/run/summarize-auth:ro
+      - search-auth:/run/search-auth:ro
+      - filter-auth:/run/filter-auth:ro
       - interactive-keys:/run/interactive-keys
 
   coordinator:
@@ -105,6 +160,7 @@ services:
         condition: service_completed_successfully
     environment:
       GATEWAY_URL: http://gateway:8080
+      INTERACTIVE_CONVERSATION: ${INTERACTIVE_CONVERSATION:-0}
       INTERACTIVE_KEYS_DIR: /run/interactive-keys
       INTERACTIVE_STATE_DIR: /state
       INTERACTIVE_STATIC_DIR: /ui
@@ -128,3 +184,7 @@ volumes:
   translate-state:
   summarize-state:
   coordinator-state:
+  search-auth:
+  filter-auth:
+  search-state:
+  filter-state:

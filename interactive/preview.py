@@ -1,10 +1,11 @@
 """Set up or exercise the disposable interactive Compose project, from inside its network."""
 
 import argparse
+import json
 import os
-from pathlib import Path
 import secrets
 import time
+from pathlib import Path
 from uuid import uuid4
 
 from smoke import provision_gateway, register_studio, request, require, until_ready
@@ -15,7 +16,14 @@ STUDIO = "http://studio"
 COORDINATOR = "http://coordinator:8080"
 RUN = Path("/run")
 PRICES = {"translate": 0.02, "summarize": 0.01}
+TASK_PRICES = {"search": 0.005, "filter": 0.002}
 INTERACTIONS = "/tasks/{task_id}/interactions"
+
+
+def prices():
+    if os.getenv("INTERACTIVE_CONVERSATION") == "1":
+        return PRICES | TASK_PRICES
+    return PRICES
 
 
 def auth_file(service):
@@ -28,7 +36,7 @@ def key_file(service):
 
 def initialize():
     # The image seeds each new Docker volume with a private directory owned by our UID.
-    for service in PRICES:
+    for service in prices():
         path = auth_file(service)
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -41,14 +49,16 @@ def initialize():
 
 def provision():
     until_ready(CONTROL, "/admin-ui/readyz")
-    for service, price in PRICES.items():
+    for service, price in prices().items():
         upstream = f"http://{service}:8080"
         name = f"Relayna interactive {service}"
         key = provision_gateway(
             CONTROL, os.environ["RELAYNA_GATEWAY_ADMIN_TOKEN"], upstream, key_file(service),
             registration=service, name=name, credential=auth_file(service).read_text().strip(),
+            conversation=os.getenv("INTERACTIVE_CONVERSATION") == "1",
             endpoint_pricing_rules=[{
-                "method": "POST", "path_template": INTERACTIONS, "cost_mode": "fixed", "estimated_cost_usd": price,
+                "method": "POST", "path_template": "/tasks" if service in TASK_PRICES else INTERACTIONS,
+                "cost_mode": "fixed", "estimated_cost_usd": price,
             }],
         )
         flags = register_studio(
@@ -57,8 +67,11 @@ def provision():
         require("relayna.interactions.v1" in flags, f"Studio discovers interactions on {service}")
         caps = request(GATEWAY, f"/services/{service}/relayna/capabilities", token=key)
         require(caps["interaction"]["version"] == "1.0", f"Gateway discovers {service} v1")
-    for service in PRICES:
-        for other in PRICES.keys() - {service}:
+        if os.getenv("INTERACTIVE_CONVERSATION") == "1":
+            require("relayna.conversation.v1" in flags and caps["conversation"]["version"] == "1.0",
+                    f"Studio and Gateway discover conversation support on {service}")
+    for service in prices():
+        for other in prices().keys() - {service}:
             request(GATEWAY, f"/services/{other}/relayna/capabilities", token=key_file(service).read_text().strip(),
                     expected=403)
     print("Registered interactive services and checked key isolation")
@@ -75,6 +88,9 @@ def wait_for_status(api, task_id, status):
                 raise RuntimeError(f"Worker rejected the decision for {task_id}")
             latest = events[-1]["status"]
             if status == "draft" and latest == "running" and (events[-1].get("result") or {}).get("text"):
+                if events[-1]["meta"].get("conversation", {}).get("partial"):
+                    time.sleep(0.5)
+                    continue
                 require("finish" in events[-1]["meta"]["interaction"]["allowed_actions"], "draft can be finished")
                 return events
             if latest == status:
@@ -85,7 +101,7 @@ def wait_for_status(api, task_id, status):
 
 
 def check_pricing(service, task_id, count=1):
-    path = INTERACTIONS.format(task_id=task_id)
+    path = "/tasks" if service in TASK_PRICES else INTERACTIONS.format(task_id=task_id)
     key = key_file(service).read_text().strip()
     # The ledger can lag the durable receipt.
     for _ in range(20):
@@ -94,11 +110,11 @@ def check_pricing(service, task_id, count=1):
         rows = [r for r in usage["observations"] if r["http_method"] == "POST" and r["endpoint_path"] == path]
         if len(rows) >= count:
             require(len(rows) == count and all(row["status_code"] == 202
-                    and row["estimated_cost_usd"] == PRICES[service] for row in rows),
-                    f"{count} correctly priced {service} interactions")
+                    and row["estimated_cost_usd"] == prices()[service] for row in rows),
+                    f"{count} correctly priced {service} requests")
             return
         time.sleep(0.5)
-    raise RuntimeError(f"Missing interaction usage for {task_id}")
+    raise RuntimeError(f"Missing usage for {task_id}")
 
 
 def verify():
@@ -108,7 +124,7 @@ def verify():
         return request(COORDINATOR, "/api" + path, headers=headers, **kwargs)
 
     catalog = api("/services")["services"]
-    require({item["id"] for item in catalog} == set(PRICES), "coordinator discovered both services")
+    require({item["id"] for item in catalog} == set(prices()), "coordinator discovered configured services")
     parent = None
     parent_revision = None
     for service, payload, waiting, action in (
@@ -168,8 +184,60 @@ def verify():
     print("Interactive workflow passed")
 
 
+def verify_conversation():
+    require(os.getenv("INTERACTIVE_CONVERSATION") == "1", "conversation preview enabled")
+    require(os.getenv("INTERACTIVE_WINDOW_SECONDS", "manual") == "manual", "manual finish enabled")
+    headers = {"X-Demo-Session": str(uuid4())}
+    cid = str(uuid4())
+    path = "/conversations/" + cid
+
+    def api(route, **kwargs):
+        return request(COORDINATOR, "/api" + route, headers=headers, **kwargs)
+
+    def wait(predicate):
+        for _ in range(180):
+            detail = api(path)
+            if predicate(detail):
+                return [m for m in detail["messages"] if "task_id" in m]
+            time.sleep(0.5)
+        raise RuntimeError("Timed out waiting for the conversation")
+
+    api("/conversations", method="POST", payload={"conversation_id": cid})
+    turn = {
+        "turn_id": str(uuid4()),
+        "text": "Search for electric vehicles in Thailand, remove duplicates, let me review the sources, "
+                "then translate into Thai and summarize in 3 bullets.",
+    }
+    for _ in range(2):
+        api(path + "/messages", method="POST", payload=turn)
+    links = wait(lambda d: d["review_required"])
+    require([m["service"] for m in links] == ["search", "filter"], "source review precedes translation")
+    for link, count in zip(links, (4, 3), strict=True):
+        task_id = link["task_id"]
+        events = wait_for_status(api, task_id, "completed")
+        require(len(json.loads(events[-1]["result"]["text"])) == count, "expected fixture source count")
+        check_pricing(link["service"], task_id)
+    api(path + "/messages", method="POST", payload={"turn_id": str(uuid4()), "decision": "continue"})
+    for service in ("translate", "summarize"):
+        links = wait(lambda d, prefix=service + "~": (d["active_task_id"] or "").startswith(prefix))
+        task_id = links[-1]["task_id"]
+        draft = wait_for_status(api, task_id, "draft")[-1]
+        meta = draft["meta"]["interaction"]
+        require(meta["parent_task_id"] == links[-2]["task_id"], "draft uses reviewed chain")
+        api(INTERACTIONS.format(task_id=task_id), method="POST", expected=202, payload={
+            "interaction_id": str(uuid4()), "action": "finish", "input": {}, "expected_revision": meta["revision"],
+        })
+        wait_for_status(api, task_id, "completed")
+        check_pricing(service, task_id)
+    links = wait(lambda d: not d["active_task_id"] and not d["busy"] and not d["review_required"])
+    require([m["service"] for m in links] == ["search", "filter", "translate", "summarize"],
+            "one task per step after turn retry")
+    print("Conversation workflow passed")
+
+
 if __name__ == "__main__":
-    commands = {"init": initialize, "provision": provision, "verify": verify}
+    commands = {"init": initialize, "provision": provision, "verify": verify,
+                "verify-conversation": verify_conversation}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=commands)
     commands[parser.parse_args().command]()

@@ -3,11 +3,11 @@
 ARG RELAYNA_SDK_IMAGE=relayna-local/sdk:interactive
 FROM ${RELAYNA_SDK_IMAGE}
 USER 0:0
-WORKDIR /interactive
+WORKDIR /app
 COPY requirements.txt ./
 RUN uv pip install --python /build/sdk/.venv/bin/python -r requirements.txt websockets==17.4 \
     && uv pip check --python /build/sdk/.venv/bin/python \
     && install -d -m 0700 -o 65532 -g 65532 /state /run/interactive-auth
-COPY *.py ./
+COPY *.py *.json ./
 USER 65532:65532
 CMD ["uvicorn", "service:app", "--host", "0.0.0.0", "--port", "8080"]
