@@ -6,6 +6,8 @@ Use the Compose overlay to answer a translation question, then approve a summary
 
 This is a Compose-only preview. The base Compose file, source lock and Helm chart keep their existing versions. The chart has no preview workers, coordinator, additional listeners or volumes.
 
+For standard report tasks and interactive approvals on either backend, use the [portable preview](portable.md).
+
 ## Select the images
 
 Start in a clean Deploy checkout with [an isolated Docker engine](configuration.md#before-you-build), Buildx with the local Docker driver, and Compose v2.20 or later with `--wait`. Use matching interactive v1 revisions of [Gateway](https://github.com/Relayna/relayna-gateway), [SDK](https://github.com/Relayna/relayna-sdk), [Spooltail](https://github.com/Relayna/relayna-spooltail), [Studio](https://github.com/Relayna/relayna-studio) and [Examples](https://github.com/Relayna/relayna-examples). For the four-service conversation preview use the companion `feat/conversational-services-v1` branches. The original two-worker workflow also works with the `feat/interactive-tasks-v1` services. Record the exact commits used for a run. The ordinary `python3 build.py` builds the stable snapshot.

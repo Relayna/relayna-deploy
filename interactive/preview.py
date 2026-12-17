@@ -19,14 +19,27 @@ RUN = Path("/run")
 PRICES = {"translate": 0.02, "summarize": 0.01}
 TASK_PRICES = {"search": 0.005, "filter": 0.002}
 WORKFLOW_PRICES = {"report": 0.003}
+PORTABLE_MODES = {"report": "standard", "review": "interactive"}
 INTERACTIONS = "/tasks/{task_id}/interactions"
 
 
+def portable():
+    return os.getenv("INTERACTIVE_PORTABLE") == "1"
+
+
+def backend(service):
+    name = os.getenv(service.upper() + "_BACKEND", "spooltail")
+    require(name in ("spooltail", "rabbitmq_redis"), f"supported backend for {service}")
+    return name
+
+
 def prices():
+    if portable():
+        require(os.getenv("INTERACTIVE_WORKFLOWS") == "1", "portable preview requires workflows")
     if os.getenv("INTERACTIVE_WORKFLOWS") == "1":
         require(os.getenv("INTERACTIVE_CONVERSATION") == "1", "workflows require conversation mode")
         require(os.getenv("INTERACTIVE_WINDOW_SECONDS", "manual") == "manual", "workflows require manual finish")
-        return PRICES | TASK_PRICES | WORKFLOW_PRICES
+        return PRICES | TASK_PRICES | WORKFLOW_PRICES | ({"review": 0.001} if portable() else {})
     if os.getenv("INTERACTIVE_CONVERSATION") == "1":
         return PRICES | TASK_PRICES
     return PRICES
@@ -40,17 +53,45 @@ def key_file(service):
     return RUN / "interactive-keys" / f"{service}.key"
 
 
+def ensure_file(path, create, mode=0o600):
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:
+        value = path.read_text().strip()
+        require(bool(value), f"nonempty {path.name}")
+        return value
+    with os.fdopen(fd, "w") as output:
+        value = create()
+        output.write(value + "\n")
+        return value
+
+
+def broker_urls():
+    # Each daemon sees only its own read-only config volume. Their UIDs differ
+    # from the initializer's, so allow reads inside these two private volumes.
+    rabbit = ensure_file(RUN / "rabbit-config/rabbitmq.conf",
+                         lambda: "default_user = relayna\ndefault_pass = " + secrets.token_hex(32), 0o444)
+    redis = ensure_file(RUN / "redis-config/redis.conf",
+                        lambda: "appendonly yes\nrequirepass " + secrets.token_hex(32), 0o444)
+    return {"amqp-url": f"amqp://relayna:{rabbit.split()[-1]}@rabbitmq:5672/",
+            "redis-url": f"redis://:{redis.split()[-1]}@service-redis:6379/0"}
+
+
 def initialize():
-    # The image seeds each new Docker volume with a private directory owned by our UID.
-    for service in prices():
+    services = prices()
+    urls = broker_urls() if portable() and os.getenv("PORTABLE_RABBIT_TEST") == "1" else {}
+    for service in services:
         path = auth_file(service)
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            require(bool(path.read_text().strip()), f"nonempty {service} credential")
-        else:
-            with os.fdopen(fd, "w") as output:
-                output.write(secrets.token_hex(32) + "\n")
+        if portable():
+            selected = backend(service)
+            if selected == "rabbitmq_redis":
+                require(urls, "Rabbit workers require the portable-rabbit test overlay")
+            require(ensure_file(path.parent / "backend", lambda: selected) == selected,
+                    "use a new project to change backends")
+            if selected == "rabbitmq_redis":
+                for name, url in urls.items():
+                    require(ensure_file(path.parent / name, lambda: url) == url, "matching broker credentials")
+        ensure_file(path, lambda: secrets.token_hex(32))
 
 
 def provision():
@@ -58,10 +99,12 @@ def provision():
     for service, price in prices().items():
         upstream = f"http://{service}:8080"
         name = f"Relayna interactive {service}"
+        mode = PORTABLE_MODES.get(service, "conversational") if portable() else "conversational"
+        conversation = os.getenv("INTERACTIVE_CONVERSATION") == "1" and mode == "conversational"
         key = provision_gateway(
             CONTROL, os.environ["RELAYNA_GATEWAY_ADMIN_TOKEN"], upstream, key_file(service),
             registration=service, name=name, credential=auth_file(service).read_text().strip(),
-            conversation=os.getenv("INTERACTIVE_CONVERSATION") == "1",
+            conversation=conversation,
             endpoint_pricing_rules=[{
                 "method": "POST", "path_template": "/tasks" if service not in PRICES else INTERACTIONS,
                 "cost_mode": "fixed", "estimated_cost_usd": price,
@@ -70,10 +113,21 @@ def provision():
         flags = register_studio(
             STUDIO, os.environ["RELAYNA_STUDIO_OPERATOR_TOKEN"], upstream, registration=service, name=name,
         )
-        require("relayna.interactions.v1" in flags, f"Studio discovers interactions on {service}")
         caps = request(GATEWAY, f"/services/{service}/relayna/capabilities", token=key)
-        require(caps["interaction"]["version"] == "1.0", f"Gateway discovers {service} v1")
-        if os.getenv("INTERACTIVE_CONVERSATION") == "1":
+        if portable():
+            profile = caps["service_profile"]
+            require(profile["backend"] == backend(service) == caps["topology_kind"]
+                    and profile["mode"] == mode and profile["cancellation"] is True
+                    and profile["side_effects"] == "read_only", f"portable configuration on {service}")
+            for discovered in (flags, caps["feature_flags"]):
+                require({"relayna.service.v1", "relayna.task_history.v1", "relayna.cancel.v1"} <= set(discovered)
+                        and ("relayna.interactions.v1" in discovered) == (mode != "standard")
+                        and ("relayna.conversation.v1" in discovered) == conversation,
+                        f"portable capabilities on {service}")
+        if mode != "standard":
+            require("relayna.interactions.v1" in flags, f"Studio discovers interactions on {service}")
+            require(caps["interaction"]["version"] == "1.0", f"Gateway discovers {service} v1")
+        if conversation:
             require("relayna.conversation.v1" in flags and caps["conversation"]["version"] == "1.0",
                     f"Studio and Gateway discover conversation support on {service}")
     for service in prices():
@@ -239,6 +293,48 @@ def verify_conversation():
     require([m["service"] for m in links] == ["search", "filter", "translate", "summarize"],
             "one task per step after turn retry")
     print("Conversation workflow passed")
+    return api, links[-1]["task_id"]
+
+
+def verify_portable():
+    """Run all six services in one session, then cancel a second pending review."""
+    require(portable(), "portable preview enabled")
+    api, summary = verify_conversation()
+    catalog = {item["id"]: item for item in api("/services")["services"]}
+    require(catalog.keys() == prices().keys(), "six portable services")
+    for name, item in catalog.items():
+        profile = item["service_profile"]
+        mode = PORTABLE_MODES.get(name, "conversational")
+        require(profile["mode"] == mode and profile["backend"] == backend(name)
+                and ("conversation" in item) == (mode == "conversational"), f"catalog for {name}")
+    require(not catalog["report"]["interaction"]["actions"], "standard report has no actions")
+
+    def child(service, parent, **payload):
+        body = {"turn_id": str(uuid4()), "service": service, "payload": payload, "parent_task_id": parent}
+        return api("/tasks", method="POST", payload=body, expected=202)["task_id"]
+
+    report = child("report", summary, title="Portable")
+    text = wait_for_status(api, report, "completed")[-1]["result"]["text"]
+    require(text.startswith("# Portable\n\n") and text.endswith(
+        wait_for_status(api, summary, "completed")[-1]["result"]["text"].strip()
+    ), "report contains the finished summary")
+    check_pricing("report", report)
+    review = child("review", report)
+    waiting = wait_for_status(api, review, "waiting_for_approval")[-1]
+    meta = waiting["meta"]["interaction"]
+    require(not waiting.get("result") and "approve" in meta["allowed_actions"]
+            and "finish" not in meta["allowed_actions"], "review waits for an explicit decision")
+    decision = {"interaction_id": str(uuid4()), "action": "approve", "input": {"approved": True},
+                "question_id": meta["question"]["id"], "expected_revision": meta["revision"]}
+    api(INTERACTIONS.format(task_id=review), method="POST", payload=decision, expected=202)
+    require(wait_for_status(api, review, "completed")[-1]["result"]["text"] == text,
+            "approval preserves the report")
+    check_pricing("review", review)
+    pending = child("review", report)
+    wait_for_status(api, pending, "waiting_for_approval")
+    api(f"/tasks/{pending}/cancel", method="POST", expected=202)
+    wait_for_status(api, pending, "cancelled")
+    print("Portable services passed")
 
 
 def verify_workflows():
@@ -286,7 +382,8 @@ def verify_workflows():
 
 if __name__ == "__main__":
     commands = {"init": initialize, "provision": provision, "verify": verify,
-                "verify-conversation": verify_conversation, "verify-workflows": verify_workflows}
+                "verify-conversation": verify_conversation, "verify-workflows": verify_workflows,
+                "verify-portable": verify_portable}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=commands)
     commands[parser.parse_args().command]()

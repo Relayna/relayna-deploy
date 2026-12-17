@@ -12,6 +12,7 @@ from planning import (
     Submission,
     Workflow,
     automatic,
+    capability,
     check_input,
     source_text,
 )
@@ -150,14 +151,14 @@ async def submit(coord, owner, graph, node):
         # Preserve the v1 worker's single-parent lineage and revision guard.
         request.parent_task_id = parents[0]
     elif parents:
-        output = (await coord.describe(node["service"])).get("conversation", {}).get("output")
+        output = capability(await coord.describe(node["service"])).get("output")
         parts = []
         for parent in parents:
             service, event = await coord.parent_event(owner, parent, None)
             value = (event.get("result") or {}).get("text")
             if not isinstance(value, str) or not value.strip():
                 raise HTTPException(409, "Missing completed text")
-            sources = (await coord.describe(service)).get("conversation", {}).get("output") == "sources"
+            sources = capability(await coord.describe(service)).get("output") == "sources"
             if output == "sources":
                 if not sources:
                     raise HTTPException(422, "Source processing requires source inputs")

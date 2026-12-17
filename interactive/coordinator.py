@@ -23,11 +23,14 @@ from planning import (
     Instruction,
     Submission,
     automatic,
+    capability,
     check_input,
+    check_sources,
     conversation_descriptor,
     digest,
     source_text,
 )
+from portable import describe_portable
 
 SERVICE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}")
 PLANNER = "https://api.openai.com/v1/chat/completions"
@@ -114,6 +117,9 @@ class Coordinator:
 
     async def describe(self, service):
         caps = await self.call(service, "/relayna/capabilities")
+        flags = caps.get("feature_flags")
+        if "service_profile" in caps or (isinstance(flags, list) and "relayna.service.v1" in flags):
+            return describe_portable(service, caps)
         descriptor = caps.get("interaction") or {}
         if (
             not isinstance(caps.get("feature_flags"), list)
@@ -134,6 +140,15 @@ class Coordinator:
         result = {"id": service, "interaction": descriptor}
         if "relayna.conversation.v1" in caps["feature_flags"]:
             result["conversation"] = conversation_descriptor(caps.get("conversation"))
+        return result
+
+    async def cancel(self, service, task):
+        details = await self.describe(service)
+        if not details.get("service_profile", {}).get("cancellation", True):
+            return None
+        result = await self.call(service, f"/tasks/{task}/cancel", cancel=True)
+        if result.get("task_id") != task:
+            raise HTTPException(502, "Unexpected cancellation receipt")
         return result
 
     async def catalog(self):
@@ -267,6 +282,9 @@ class Coordinator:
         if event.get("status") != "completed":
             raise HTTPException(409, "The parent needs a completed text result")
         if selected is not None:
+            details = await self.describe(service)
+            if not details.get("conversation", {}).get("revisions"):
+                raise HTTPException(409, "Published snapshot unavailable")
 
             def matches(item):
                 meta = (item.get("meta") or {}).get("conversation") or {}
@@ -330,7 +348,7 @@ class Coordinator:
                         )
                     plan = await self.plan(
                         submission.prompt,
-                        await self.catalog(),
+                        [s for s in await self.catalog() if not capability(s) or automatic(s)],
                         child=parent is not None,
                     )
                     service, payload = plan.get("service"), plan.get("payload")
@@ -343,30 +361,34 @@ class Coordinator:
                         422, "Choose a service and provide its required inputs"
                     )
                 details = await self.describe(service)
-                if (
-                    planned or (submission.prompt and "conversation" in details)
-                ) and not automatic(details):
+                if (planned or (submission.prompt and capability(details))) and not automatic(details):
                     raise HTTPException(422, "Use the explicit service form")
+                if submission.prompt:
+                    check_sources(payload, submission.prompt)
                 descriptor = details["interaction"]
                 if parent is not None:
                     parent_service, event = await self.parent_event(
                         owner, parent, submission.content_revision
                     )
                     value = (event.get("result") or {}).get("text")
-                    if not isinstance(value, str):
+                    if not isinstance(value, str) or not value.strip():
                         raise HTTPException(
                             409, "The parent needs a completed text result"
                         )
-                    if (details.get("conversation") or {}).get("output") == "text" and (
-                        (await self.describe(parent_service)).get("conversation") or {}
-                    ).get("output") == "sources":
+                    parent_details = await self.describe(parent_service)
+                    output = capability(details).get("output")
+                    parent_output = capability(parent_details).get("output")
+                    if output == "sources" and parent_output != "sources":
+                        raise HTTPException(422, "Source processing requires source inputs")
+                    if output == "text" and parent_output == "sources":
                         value = source_text(value)
                     payload = {**payload, "text": value}
                 check_input(descriptor["input_schema"], payload)
                 if parent is not None:
-                    revision = (
-                        (event.get("meta") or {}).get("interaction", {}).get("revision")
-                    )
+                    revision = ((event.get("meta") or {}).get("interaction") or {}).get("revision")
+                    if revision is None and parent_details.get("service_profile", {}).get("mode") == "standard":
+                        # A one-shot result has a single immutable revision.
+                        revision = 0
                     if type(revision) is not int or revision < 0:
                         raise HTTPException(409, "Missing parent revision")
                     payload.update(
@@ -419,6 +441,9 @@ class Coordinator:
                 actions = {
                     item["name"]: item for item in details["interaction"]["actions"]
                 }
+                portable = "service_profile" in details
+                if portable and (not actions or (command.prompt and not conversation)):
+                    raise HTTPException(422, "Use this task's available controls")
                 if command.prompt:
                     if (
                         command.action
@@ -445,7 +470,7 @@ class Coordinator:
                 if not isinstance(action, str) or action not in actions:
                     raise HTTPException(422, "Choose an advertised action")
                 if (
-                    conversation or action in {"finish", "restore", "message"}
+                    portable or conversation or action in {"finish", "restore", "message"}
                 ) and command.expected_revision is None:
                     raise HTTPException(422, "Supply the displayed revision")
                 if action in {"restore", "message"}:
@@ -453,6 +478,20 @@ class Coordinator:
                     if not conversation or not conversation[flag]:
                         raise HTTPException(422, "Unsupported conversation action")
                 check_input(actions[action]["input_schema"], data.get("input"))
+                if portable:
+                    if action in ("answer", "approve") and not command.question_id:
+                        raise HTTPException(422, "Supply the displayed question ID")
+                    latest = await self.latest(service, task)
+                    meta = (latest.get("meta") or {}).get("interaction") or {}
+                    if (
+                        not isinstance(meta.get("allowed_actions"), list)
+                        or action not in meta["allowed_actions"]
+                        or type(meta.get("revision")) is not int
+                        or meta.get("revision") != command.expected_revision
+                        or (action in ("answer", "approve")
+                            and (meta.get("question") or {}).get("id") != command.question_id)
+                    ):
+                        raise HTTPException(409, "Refresh the task and use its current controls")
                 self.save(
                     "INSERT INTO commands VALUES(?,?,?,?,NULL)",
                     task,
@@ -669,9 +708,9 @@ async def edit(task: str, body: Instruction, actor: Session):
 async def cancel(task: str, actor: Session):
     coord, owner = actor
     service = coord.owned(owner, task)["service"]
-    result = await coord.call(service, f"/tasks/{task}/cancel", cancel=True)
-    if result.get("task_id") != task:
-        raise HTTPException(502, "Unexpected cancellation receipt")
+    result = await coord.cancel(service, task)
+    if result is None:
+        raise HTTPException(422, "Cancellation unsupported")
     if coord.conversations:
         await coord.conversations.touch(owner, task)
     return result

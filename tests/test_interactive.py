@@ -22,8 +22,18 @@ class InteractiveComposeTests(unittest.TestCase):
             with self.subTest(conversation=conversation, workflows=workflows):
                 self.check_preview(conversation, workflows)
 
-    def check_preview(self, conversation, workflows):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "RELAYNA_", "INTERACTIVE_"))}
+    @unittest.skipUnless(shutil.which("docker"), "Docker is needed to render Compose")
+    def test_portable_backends_and_mixed_services(self):
+        for overrides in ({}, {"PORTABLE_BACKEND": "rabbitmq_redis"},
+                          {"TRANSLATE_BACKEND": "rabbitmq_redis", "REPORT_BACKEND": "rabbitmq_redis"}):
+            with self.subTest(overrides=overrides):
+                self.check_preview(True, True, overrides)
+
+    def check_preview(self, conversation, workflows, overrides=None):
+        portable = overrides is not None
+        rabbit = bool(overrides)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("COMPOSE_", "RELAYNA_", "INTERACTIVE_")) and not k.endswith("_BACKEND")}
         env.update(RELAYNA_DB_PASSWORD="test", RELAYNA_GATEWAY_ADMIN_TOKEN="test",
                    RELAYNA_STUDIO_OPERATOR_TOKEN="test", RELAYNA_COORDINATOR_PORT="22643")
         workers = {"translate", "summarize"}
@@ -34,14 +44,19 @@ class InteractiveComposeTests(unittest.TestCase):
         if workflows:
             env.update(INTERACTIVE_WORKFLOWS="1", CONVERSATION_IDLE_SECONDS="90")
             workers.add("report")
+        if portable:
+            env.update(overrides)
+            workers.add("review")
         spec = json.loads(subprocess.check_output(
             ["docker", "compose", "--env-file", os.devnull, "-f", "compose.yaml",
              "-f", "profiles/interactive.compose.yaml", "--profile", "gateway", "--profile", "studio",
+             *(["-f", "profiles/portable.compose.yaml", "--profile", "portable"] if portable else []),
+             *(["-f", "profiles/portable-rabbit.compose.yaml"] if rabbit else []),
              *(["--profile", "conversation"] if conversation else []),
              *(["--profile", "workflows"] if workflows else []), "config", "--format", "json"], env=env, cwd=DEPLOY, text=True,
         ))
         services = spec["services"]
-        self.assertEqual(spec["name"], "relayna-interactive")
+        self.assertEqual(spec["name"], "relayna-portable" if portable else "relayna-interactive")
         self.assertEqual({s for s, v in services.items() if v.get("ports")}, {"gateway", "studio", "coordinator"})
         for service in services.values():
             for port in service.get("ports", []):
@@ -50,11 +65,24 @@ class InteractiveComposeTests(unittest.TestCase):
             self.assertTrue(services[name]["image"].endswith(":interactive"))
         self.assertEqual(set(services), workers | {"postgres", "redis", "sdk", "spooltail", "gateway",
                          "studio", "studio-backend", "studio-migrate", "interactive-init", "interactive-provision",
-                         "coordinator"} | ({"fixture"} if conversation else set()))
+                         "coordinator"} | ({"fixture"} if conversation else set())
+                         | ({"rabbitmq", "service-redis"} if rabbit else set()))
         self.assertEqual(set(spec["volumes"]), {"postgres-data", "spooltail-data", "coordinator-state",
                          "interactive-keys", "translate-auth", "summarize-auth", "filter-auth", "search-auth", "report-auth"}
-                         | {w + "-state" for w in workers})
+                         | {w + "-state" for w in workers} | ({"review-auth"} if portable else set())
+                         | ({"rabbit-config", "redis-config", "rabbit-data", "service-redis-data"} if rabbit else set()))
+        if rabbit:
+            for name in ("rabbitmq", "service-redis"):
+                self.assertEqual(services[name]["hostname"], name)
+                self.assertRegex(services[name]["image"], r"@sha256:[a-f0-9]{64}$")
+                mounts = services[name]["volumes"]
+                self.assertTrue(next(m for m in mounts if m["source"].endswith("-config"))["read_only"])
+                self.assertEqual(services[name]["depends_on"]["interactive-init"]["condition"],
+                                 "service_completed_successfully")
+            self.assertEqual(services["service-redis"]["image"], services["redis"]["image"])
         for name in ("interactive-init", "interactive-provision", "coordinator"):
+            if portable:
+                self.assertEqual(services[name]["environment"]["INTERACTIVE_PORTABLE"], "1")
             self.assertEqual(services[name]["environment"]["INTERACTIVE_CONVERSATION"], str(int(conversation)))
             self.assertEqual(services[name]["environment"]["INTERACTIVE_WORKFLOWS"], str(int(workflows)))
         if workflows:
@@ -85,7 +113,7 @@ class InteractiveComposeTests(unittest.TestCase):
             self.assertFalse({"RELAYNA_GATEWAY_ADMIN_TOKEN", "RELAYNA_STUDIO_OPERATOR_TOKEN",
                               "PLANNER_KEY_FILE", "TRANSLATION_KEY_FILE"} & config.keys())
             mounts = {mount["target"]: mount for mount in service["volumes"]}
-            state = mounts[config["INTERACTIVE_STATE_DIR"]]
+            state = mounts["/state"]
             self.assertEqual(state["source"], name + "-state")
             self.assertFalse(state.get("read_only", False))
             if name == "coordinator":
@@ -98,6 +126,22 @@ class InteractiveComposeTests(unittest.TestCase):
                 self.assertEqual(set(mounts), {"/state", "/run/interactive-keys", "/ui"})
                 prerequisite = "interactive-provision"
             else:
+                if portable:
+                    selected = env.get(name.upper() + "_BACKEND", env.get("PORTABLE_BACKEND", "spooltail"))
+                    self.assertEqual(config["INTERACTIVE_PORTABLE"], "1")
+                    self.assertEqual(config["RELAYNA_BACKEND"], selected)
+                    self.assertEqual(config["INTERACTIVE_STATE_DIR"], "/state/" + selected)
+                    modes = {"review": "interactive", "report": "standard"}
+                    self.assertEqual(config["RELAYNA_MODE"], modes.get(name, "conversational"))
+                    self.assertEqual(setup["environment"][name.upper() + "_BACKEND"], selected)
+                    for key in ("RELAYNA_AMQP_URL", "RELAYNA_REDIS_URL"):
+                        self.assertNotIn(key, config)
+                        self.assertEqual(key + "_FILE" in config, rabbit)
+                    if rabbit:
+                        for broker in ("rabbitmq", "service-redis"):
+                            self.assertEqual(service["depends_on"][broker]["condition"], "service_healthy")
+                else:
+                    self.assertEqual(config["INTERACTIVE_STATE_DIR"], "/state")
                 self.assertEqual(config["WORKER_WAKE"], str(int(workflows)))
                 self.assertEqual(config["INTERACTIVE_SERVICE"], name)
                 self.assertEqual(config["SPOOLTAIL_TARGET"], "spooltail:7443")
@@ -140,8 +184,10 @@ class InteractiveProvisionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.enterContext(patch.object(preview, "RUN", self.root))
-        self.enterContext(patch.object(preview.secrets, "token_hex", side_effect=["first-test-token", "second-test-token", "third", "fourth", "fifth"]))
-        self.enterContext(patch.dict(os.environ, INTERACTIVE_CONVERSATION="0", INTERACTIVE_WORKFLOWS="0", RELAYNA_GATEWAY_ADMIN_TOKEN="admin", RELAYNA_STUDIO_OPERATOR_TOKEN="operator"))
+        self.enterContext(patch.object(preview.secrets, "token_hex", side_effect=[f"test-{i}" for i in range(8)]))
+        self.enterContext(patch.dict(os.environ, INTERACTIVE_CONVERSATION="0", INTERACTIVE_WORKFLOWS="0",
+                                     INTERACTIVE_PORTABLE="0", RELAYNA_GATEWAY_ADMIN_TOKEN="admin",
+                                     RELAYNA_STUDIO_OPERATOR_TOKEN="operator"))
         for service in preview.PRICES:
             preview.auth_file(service).parent.mkdir()
         self.records = {key: [] for key in ("projects", "policy-layers", "services", "keys")}
@@ -154,6 +200,8 @@ class InteractiveProvisionTests(unittest.TestCase):
             self.assertEqual(token, "operator")
             if path.endswith("/refresh"):
                 self.assertIn(path.split("/")[3], [s["service_id"] for s in self.studio])
+                if preview.portable():
+                    return {"capabilities": self.portable_caps(path.split("/")[3])}
                 return {"capabilities": {"feature_flags": ["spooltail.task_history.v1", "relayna.interactions.v1", "relayna.conversation.v1"]}}
             self.assertEqual(path, "/studio/services")
             if method == "GET":
@@ -183,7 +231,55 @@ class InteractiveProvisionTests(unittest.TestCase):
         self.assertEqual(url, preview.GATEWAY)
         service = path.split("/")[2]
         self.assertEqual(expected, 200 if token == service + "-private" else 403)
+        if preview.portable():
+            return self.portable_caps(service)
         return {"interaction": {"version": "1.0"}, "conversation": {"version": "1.0"}}
+
+    def portable_caps(self, service):
+        backend = preview.backend(service)
+        mode = {"report": "standard", "review": "interactive"}.get(service, "conversational")
+        flags = ["relayna.service.v1", "relayna.task_history.v1", "relayna.cancel.v1"]
+        caps = {"feature_flags": flags, "topology_kind": backend, "service_profile": {
+            "backend": backend, "mode": mode, "side_effects": "read_only", "cancellation": True}}
+        if mode != "standard":
+            flags.append("relayna.interactions.v1")
+            caps["interaction"] = {"version": "1.0"}
+        if mode == "conversational":
+            flags.append("relayna.conversation.v1")
+            caps["conversation"] = {"version": "1.0"}
+        return caps
+
+    def test_portable_mixed_bootstrap_and_grants(self):
+        os.environ.update(INTERACTIVE_PORTABLE="1", INTERACTIVE_CONVERSATION="1", INTERACTIVE_WORKFLOWS="1",
+                          PORTABLE_RABBIT_TEST="0", REVIEW_BACKEND="rabbitmq_redis")
+        for service in preview.prices():
+            preview.auth_file(service).parent.mkdir(exist_ok=True)
+        with self.assertRaisesRegex(RuntimeError, "test overlay"):
+            preview.initialize()
+        os.environ["PORTABLE_RABBIT_TEST"] = "1"
+        for name in ("redis-config", "rabbit-config"):
+            (self.root / name).mkdir()
+        for _ in range(2):
+            preview.initialize()
+            preview.provision()
+        self.assertEqual([len(rows) for rows in self.records.values()], [6] * 4)
+        for service in self.records["services"]:
+            name = service["name"]
+            access = {"relayna_tasks": True}
+            if name not in ("report", "review"):
+                access["relayna_conversation"] = True
+            self.assertEqual(service["access"], access)
+            for filename in ("amqp-url", "redis-url"):
+                path = preview.auth_file(name).parent / filename
+                self.assertEqual(path.exists(), name == "review")
+                if path.exists():
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.records["services"][-1]["access"]["relayna_conversation"] = True
+        with self.assertRaisesRegex(RuntimeError, "registration"):
+            preview.provision()
+        os.environ["REVIEW_BACKEND"] = "spooltail"
+        with self.assertRaisesRegex(RuntimeError, "new project"):
+            preview.initialize()
 
     def test_repeat_setup_preserves_distinct_upstream_and_virtual_keys(self):
         for _ in range(2):
@@ -269,6 +365,29 @@ class InteractiveProvisionTests(unittest.TestCase):
             for args in streams.call_args_list:
                 self.assertEqual(args.args[0].get_header("X-demo-session"), session)
                 self.assertTrue(args.args[0].full_url.endswith("/events"))
+
+    def test_portable_smoke_uses_current_question_and_cancels_separate_review(self):
+        os.environ.update(INTERACTIVE_PORTABLE="1", INTERACTIVE_CONVERSATION="1", INTERACTIVE_WORKFLOWS="1")
+        catalog = [dict(self.portable_caps(s), id=s) for s in preview.prices()]
+        catalog[-2]["interaction"] = {"actions": []}
+        api = MagicMock(side_effect=[{"services": catalog}, {"task_id": "report~1"}, {"task_id": "review~1"},
+                                     {}, {"task_id": "review~2"}, {}])
+        question = {"meta": {"interaction": {"allowed_actions": ["approve", "cancel"],
+                                             "question": {"id": "displayed"}, "revision": 3}}}
+        report = {"result": {"text": "# Portable\n\nSummary"}}
+        pages = [[report], [{"result": {"text": "Summary"}}], [question], [report], [question], []]
+        with patch.object(preview, "verify_conversation", return_value=(api, "summarize~1")), patch.object(
+            preview, "wait_for_status", side_effect=pages
+        ) as wait, patch.object(preview, "check_pricing"):
+            preview.verify_portable()
+        self.assertEqual(api.call_args_list[1].kwargs["payload"]["parent_task_id"], "summarize~1")
+        self.assertEqual(api.call_args_list[2].kwargs["payload"]["parent_task_id"], "report~1")
+        approval = api.call_args_list[3]
+        self.assertEqual(approval.args[0], "/tasks/review~1/interactions")
+        self.assertEqual(approval.kwargs["payload"]["expected_revision"], 3)
+        self.assertEqual(approval.kwargs["payload"]["question_id"], "displayed")
+        self.assertEqual(api.call_args.args[0], "/tasks/review~2/cancel")
+        wait.assert_called_with(api, "review~2", "cancelled")
 
     def test_rejects_drift_without_reissuing_keys(self):
         preview.initialize()
