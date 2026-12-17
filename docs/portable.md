@@ -15,7 +15,7 @@ All six are read-only and support cancellation. The coordinator checks each regi
 
 ## Prepare the images
 
-Use a fresh checkout, a disposable Docker engine and unused [loopback ports](verify.md#alternate-ports). Follow the [local image build instructions](interactive.md#select-the-images) with matching `feat/portable-services` revisions of Deploy, SDK, Examples and Studio, and compatible `feat/advanced-conversations` Gateway and Spooltail revisions. Record the exact commits. Use the source SDK build, both Studio images and the new coordinator image. The stable source lock and Helm chart remain unchanged. Set `INTERACTIVE_UI_DIR` to a compatible static Cortex build if you want a browser client.
+Use a fresh checkout, a disposable Docker engine and unused [loopback ports](verify.md#alternate-ports). Follow the [local image build instructions](interactive.md#select-the-images) with Deploy 0.2.0, SDK 1.18.0, Examples 0.1.0, Studio 1.17.0, Gateway 1.10.0 and Spooltail 0.1.0 (broker and Python client). These versions refer to source trees. The previously published Spooltail 0.0.9 client lacks deferred settlement. Record the exact commits. Use the source SDK build, both Studio images and the new coordinator image. The stable source lock is unchanged. Helm chart 0.2.0 deploys the reference stack only. Set `INTERACTIVE_UI_DIR` to a compatible static Cortex build if you want a browser client.
 
 Use synthetic material and keep the engine private. Anyone with loopback access can create a session and submit work. The provisioner creates registrations and keys. Keep the generated environment, session headers, full rendered configuration and volume contents private.
 
@@ -84,7 +84,7 @@ For permanent cleanup, run the matching function with `down -v` only for a dispo
 
 ## Use the coordinator API
 
-See the [portable protocol guide](https://github.com/Relayna/relayna-protocol/blob/feat/portable-services/docs/portable-services.md) and [coordinator OpenAPI document](https://github.com/Relayna/relayna-protocol/blob/feat/portable-services/contracts/preview/coordinator.openapi.yaml). Send a private random UUID in `X-Demo-Session` on every `/api` request. Keep it for the entire workflow. Send JSON with `Content-Type: application/json`. Use a fresh UUID for each new turn or interaction and reuse the original ID and body after a lost response.
+See the [portable protocol guide](https://github.com/Relayna/relayna-protocol/blob/main/docs/portable-services.md) and [coordinator OpenAPI document](https://github.com/Relayna/relayna-protocol/blob/main/contracts/preview/coordinator.openapi.yaml). Send a private random UUID in `X-Demo-Session` on every `/api` request. Keep it for the entire workflow. Send JSON with `Content-Type: application/json`. Use a fresh UUID for each new turn or interaction and reuse the original ID and body after a lost response.
 
 1. Read `GET /api/services`. For portable entries, use `service_profile.mode`, `backend`, `output`, `side_effects` and `cancellation`. Render the form from `interaction.input_schema`. A standard form has an empty action list in this catalog.
 2. Send the following to `POST /api/tasks`. A 202 response contains the qualified `task_id`.

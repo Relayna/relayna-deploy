@@ -71,7 +71,7 @@ Follow the [Cell setup](docs/cell.md) on a compatible Linux host. The SDK superv
 
 ## Which versions run?
 
-Deploy has no release tag for this snapshot. The [validated revision](https://github.com/Relayna/relayna-deploy/commit/71c6289c5a020a0bbaeac699ab9cde8d4ba9105b) uses the SDK 1.14.0 wheel and Studio 1.14.0 images. The chart version is 0.1.1. Follow the [pin guide](docs/configuration.md) if another quickstart checks out an older Deploy commit.
+Deploy has no release tag for this snapshot. The [validated revision](https://github.com/Relayna/relayna-deploy/commit/71c6289c5a020a0bbaeac699ab9cde8d4ba9105b) uses the SDK 1.14.0 wheel and Studio 1.14.0 images. That snapshot used chart 0.1.1. This checkout packages chart 0.2.0 and adds [portable services for Compose](docs/portable.md). See the [changelog](CHANGELOG.md) for the distinction between the source build and the pinned stack. Follow the [pin guide](docs/configuration.md) if another quickstart checks out an older Deploy commit.
 
 | Source | What to check |
 | --- | --- |

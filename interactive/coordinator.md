@@ -46,7 +46,7 @@ and the current `expected_revision`. It creates a new revision.
 ## Portable discovery and controls
 
 See the [six-service setup and request examples](../docs/portable.md) and
-[coordinator OpenAPI](https://github.com/Relayna/relayna-protocol/blob/feat/portable-services/contracts/preview/coordinator.openapi.yaml).
+[coordinator OpenAPI](https://github.com/Relayna/relayna-protocol/blob/main/contracts/preview/coordinator.openapi.yaml).
 The coordinator recognizes a paired `relayna.service.v1` flag and
 `service_profile` through Gateway. It omits inconsistent registrations.
 Portable entries retain their profile and a common `interaction` form.
