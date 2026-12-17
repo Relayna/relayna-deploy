@@ -271,7 +271,7 @@ class Conversations:
             if body.parent_task_id is not None:
                 await self.coord.parent_event(owner, body.parent_task_id, body.content_revision)
             details = await self.coord.describe(body.service)
-            if "conversation" not in details:
+            if "conversation" not in details and "service_profile" not in details:
                 raise HTTPException(422, "Use the manual form for this service")
             payload = body.payload if not body.parent_task_id else {**body.payload, "text": "source"}
             check_input(details["interaction"]["input_schema"], payload)
@@ -316,7 +316,7 @@ class Conversations:
         meta = (event.get("meta") or {}).get("interaction") or {}
         if (
             not automatic(details)
-            or not details["conversation"]["natural_language"]
+            or not details.get("conversation", {}).get("natural_language")
             or "message" not in (meta.get("allowed_actions") or [])
             or type(meta.get("revision")) is not int
             or meta["revision"] < 0
@@ -366,9 +366,8 @@ class Conversations:
         while state.get("cancel"):
             item = state["cancel"][0]
             task = item["task_id"]
-            result = await self.coord.call(item["service"], f"/tasks/{task}/cancel", cancel=True)
-            if result.get("task_id") != task:
-                raise HTTPException(502, "Unexpected cancellation receipt")
+            if not await self.coord.cancel(item["service"], task):
+                say(state, "Cancellation unsupported. This task may still finish independently.")
             state["cancel"].pop(0)
         if self.remaining(state) <= 0:
             return sent

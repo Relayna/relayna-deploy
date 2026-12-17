@@ -1,0 +1,112 @@
+# Layer over interactive.compose.yaml with gateway, studio, conversation, workflows and portable.
+name: relayna-portable
+
+x-studio-portable: &studio
+  environment:
+    RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS: sdk,gateway,translate,summarize,search,filter,report,review
+    RELAYNA_STUDIO_GATEWAY_SERVICE_MAP: >-
+      {"reference":"reference","translate":"translate","summarize":"summarize","search":"search","filter":"filter","report":"report","review":"review"}
+
+x-portable: &portable
+  INTERACTIVE_PORTABLE: "1"
+  INTERACTIVE_CONVERSATION: "1"
+  INTERACTIVE_WORKFLOWS: "1"
+  INTERACTIVE_WINDOW_SECONDS: manual
+
+x-backends: &backends
+  <<: *portable
+  TRANSLATE_BACKEND: &translate ${TRANSLATE_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+  SUMMARIZE_BACKEND: &summarize ${SUMMARIZE_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+  SEARCH_BACKEND: &search ${SEARCH_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+  FILTER_BACKEND: &filter ${FILTER_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+  REPORT_BACKEND: &report ${REPORT_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+  REVIEW_BACKEND: &review ${REVIEW_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+
+x-worker: &worker
+  INTERACTIVE_PORTABLE: "1"
+  RELAYNA_MODE: conversational
+  WORKER_WAKE: "1"
+  INTERACTIVE_WINDOW_SECONDS: manual
+
+services:
+  studio-migrate: *studio
+  studio-backend: *studio
+  spooltail:
+    environment:
+      SPOOLTAIL_WAKE_DEFERRED: "1"
+  coordinator:
+    environment: *portable
+  interactive-init:
+    environment: *backends
+    volumes:
+      - review-auth:/run/review-auth
+  interactive-provision:
+    environment: *backends
+    depends_on:
+      review:
+        condition: service_healthy
+    volumes:
+      - review-auth:/run/review-auth:ro
+
+  translate:
+    environment:
+      <<: *worker
+      RELAYNA_BACKEND: *translate
+      INTERACTIVE_STATE_DIR: /state/${TRANSLATE_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+
+  summarize:
+    environment:
+      <<: *worker
+      RELAYNA_BACKEND: *summarize
+      INTERACTIVE_STATE_DIR: /state/${SUMMARIZE_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+
+  search:
+    environment:
+      <<: *worker
+      RELAYNA_BACKEND: *search
+      INTERACTIVE_STATE_DIR: /state/${SEARCH_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+
+  filter:
+    environment:
+      <<: *worker
+      RELAYNA_BACKEND: *filter
+      INTERACTIVE_STATE_DIR: /state/${FILTER_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+
+  report:
+    environment:
+      <<: *worker
+      RELAYNA_BACKEND: *report
+      INTERACTIVE_STATE_DIR: /state/${REPORT_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+      RELAYNA_MODE: standard
+
+  review:
+    profiles: [portable]
+    image: ${RELAYNA_INTERACTIVE_EXAMPLES_IMAGE:-relayna-local/examples:interactive}
+    pull_policy: never
+    restart: on-failure
+    depends_on:
+      interactive-init:
+        condition: service_completed_successfully
+      spooltail:
+        condition: service_started
+    volumes:
+      - review-auth:/run/interactive-auth:ro
+      - review-state:/state
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    environment:
+      <<: *worker
+      RELAYNA_BACKEND: *review
+      INTERACTIVE_STATE_DIR: /state/${REVIEW_BACKEND:-${PORTABLE_BACKEND:-spooltail}}
+      RELAYNA_MODE: interactive
+      INTERACTIVE_SERVICE: review
+      INTERACTIVE_AUTH_FILE: /run/interactive-auth/token
+      SPOOLTAIL_TARGET: spooltail:7443
+      SPOOLTAIL_WS_URL: ws://spooltail:7474/ws
+
+volumes:
+  review-auth:
+  review-state:

@@ -13,6 +13,7 @@ These are **development references**. Keep the listeners private. Spooltail gRPC
 | Run [Examples](https://github.com/Relayna/relayna-examples) against a worker | [Developer override](profiles/developer.compose.yaml) publishes SDK and Spooltail on loopback | [Developer values](profiles/developer.values.yaml) |
 | Investigate tasks in Studio | `--profile studio` | [Observable values](profiles/observable.values.yaml) |
 | Run the full echo smoke test | `--profile gateway --profile studio` | [Default chart](helm/relayna) |
+| Run standard, interactive and conversational services | [Portable preview](docs/portable.md) on Spooltail or RabbitMQ with Redis | Compose only |
 | Run parallel searches, rerun one branch and prepare a report | [Workflow preview](docs/interactive.md#run-the-workflow-preview) with five private workers | Compose only |
 | Review search results, translate and summarize them | [Conversation preview](docs/interactive.md#run-the-conversation-preview) with a local fixture | Compose only |
 | Answer a translation question and approve a summary | [Interactive preview](docs/interactive.md) with companion images | Compose only |
@@ -70,7 +71,7 @@ Follow the [Cell setup](docs/cell.md) on a compatible Linux host. The SDK superv
 
 ## Which versions run?
 
-Deploy has no release tag for this snapshot. The [validated revision](https://github.com/Relayna/relayna-deploy/commit/71c6289c5a020a0bbaeac699ab9cde8d4ba9105b) uses the SDK 1.14.0 wheel and Studio 1.14.0 images. The chart version is 0.1.1. Follow the [pin guide](docs/configuration.md) if another quickstart checks out an older Deploy commit.
+Deploy has no release tag for this snapshot. The [validated revision](https://github.com/Relayna/relayna-deploy/commit/71c6289c5a020a0bbaeac699ab9cde8d4ba9105b) uses the SDK 1.14.0 wheel and Studio 1.14.0 images. That snapshot used chart 0.1.1. This checkout packages chart 0.2.0 and adds [portable services for Compose](docs/portable.md). See the [changelog](CHANGELOG.md) for the distinction between the source build and the pinned stack. Follow the [pin guide](docs/configuration.md) if another quickstart checks out an older Deploy commit.
 
 | Source | What to check |
 | --- | --- |

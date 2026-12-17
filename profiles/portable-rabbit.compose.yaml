@@ -1,0 +1,64 @@
+# Disposable backend tests only. Use a fresh project for each backend selection.
+x-rabbit-worker: &worker
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+    service-redis:
+      condition: service_healthy
+  environment:
+    RELAYNA_AMQP_URL_FILE: /run/interactive-auth/amqp-url
+    RELAYNA_REDIS_URL_FILE: /run/interactive-auth/redis-url
+
+services:
+  interactive-init:
+    environment:
+      PORTABLE_RABBIT_TEST: "1"
+    volumes:
+      - rabbit-config:/run/rabbit-config
+      - redis-config:/run/redis-config
+
+  rabbitmq:
+    image: rabbitmq:4-alpine@sha256:43337eefeadfb4e41a3ca19fc469f0bc93db4c318438767eea89c427c1bea657
+    hostname: rabbitmq
+    depends_on:
+      interactive-init:
+        condition: service_completed_successfully
+    environment:
+      RABBITMQ_CONFIG_FILE: /run/rabbit-config/rabbitmq.conf
+    volumes:
+      - rabbit-config:/run/rabbit-config:ro
+      - rabbit-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  service-redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    hostname: service-redis
+    depends_on:
+      interactive-init:
+        condition: service_completed_successfully
+    command: [redis-server, /run/redis-config/redis.conf]
+    volumes:
+      - redis-config:/run/redis-config:ro
+      - service-redis-data:/data
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH=$$(sed -n "s/^requirepass //p" /run/redis-config/redis.conf) redis-cli ping | grep -q PONG']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  translate: *worker
+  summarize: *worker
+  search: *worker
+  filter: *worker
+  report: *worker
+  review: *worker
+
+volumes:
+  rabbit-config:
+  redis-config:
+  rabbit-data:
+  service-redis-data:

@@ -4,11 +4,13 @@ Use the Compose overlay to answer a translation question, then approve a summary
 
 **Use a fresh, disposable local project.** Startup creates Gateway projects, policies, registrations and keys, and registers the workers in Studio. Keep the network trusted. Studio reads the workers directly over private HTTP. Anyone with access to this machine's loopback listener can start a demo session.
 
-This is a Compose-only preview. The base Compose file, source lock and Helm chart keep their existing versions. The chart has no preview workers, coordinator, additional listeners or volumes.
+This is a Compose-only preview. Deploy 0.2.0 keeps the base Compose file and component source lock unchanged. The chart has no preview workers, coordinator, additional listeners or volumes.
+
+For standard report tasks and interactive approvals on either backend, use the [portable preview](portable.md).
 
 ## Select the images
 
-Start in a clean Deploy checkout with [an isolated Docker engine](configuration.md#before-you-build), Buildx with the local Docker driver, and Compose v2.20 or later with `--wait`. Use matching interactive v1 revisions of [Gateway](https://github.com/Relayna/relayna-gateway), [SDK](https://github.com/Relayna/relayna-sdk), [Spooltail](https://github.com/Relayna/relayna-spooltail), [Studio](https://github.com/Relayna/relayna-studio) and [Examples](https://github.com/Relayna/relayna-examples). For the four-service conversation preview use the companion `feat/conversational-services-v1` branches. The original two-worker workflow also works with the `feat/interactive-tasks-v1` services. Record the exact commits used for a run. The ordinary `python3 build.py` builds the stable snapshot.
+Start in a clean Deploy checkout with [an isolated Docker engine](configuration.md#before-you-build), Buildx with the local Docker driver, and Compose v2.20 or later with `--wait`. Use compatible source checkouts of [Gateway](https://github.com/Relayna/relayna-gateway), [SDK](https://github.com/Relayna/relayna-sdk), [Spooltail](https://github.com/Relayna/relayna-spooltail), [Studio](https://github.com/Relayna/relayna-studio) and [Examples](https://github.com/Relayna/relayna-examples). Use the [portable build versions](portable.md#prepare-the-images) for both the two-worker and four-service examples. Record the exact commits used for a run. The ordinary `python3 build.py` builds the stable snapshot.
 
 If you already have compatible images, skip the build commands and check the local tags below. Otherwise set these paths to your own clean checkouts. Build the SDK from source with the matching Spooltail Python client. The Examples image inherits both from that local SDK image.
 
@@ -98,7 +100,7 @@ The four registrations enable Gateway conversation validation in addition to tas
 
 ## Run the workflow preview
 
-Use a **fresh disposable project** with the companion `feat/advanced-conversations` revisions and unused loopback ports. Follow the image build steps above, including the updated Examples fixture, `search.json` and `rest.json`. Keep the ordinary source lock unchanged. This mode requires both conversation and workflow settings, both profiles and manual finish. Leave optional flags unset for the smaller profiles.
+Use a **fresh disposable project** with the same source builds and unused loopback ports. Follow the image build steps above, including the updated Examples fixture, `search.json` and `rest.json`. Keep the ordinary source lock unchanged. This mode requires both conversation and workflow settings, both profiles and manual finish. Leave optional flags unset for the smaller profiles.
 
 ```sh
 python3 build.py --init-env

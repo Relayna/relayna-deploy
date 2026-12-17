@@ -17,12 +17,12 @@ The status and command schemas follow the interactive task v1 preview.
 | Request | Behavior |
 | --- | --- |
 | GET /healthz | Process readiness, no credentials |
-| GET /api/services | Lists reachable interactive registrations and their input and action schemas. `planner_enabled` signals model routing and `conversation_enabled` signals the conversation API. `workflows_enabled` advertises graph execution. |
+| GET /api/services | Lists reachable interactive and portable registrations and their input and action schemas. `planner_enabled` signals model routing and `conversation_enabled` signals the conversation API. `workflows_enabled` advertises graph execution. |
 | POST /api/tasks | Send a random `turn_id` UUID, `service` and `payload`. Returns 202 with `task_id` and `service`. |
 | GET /api/tasks | Lists up to 100 recent tasks in this session. Rechecks the eight most recent unconfirmed submissions by reading status. |
 | GET /api/tasks/{id}/history | Reads an event page. Pass `?after=` with the last event ID for the next page. Start over on 410. |
 | GET /api/tasks/{id}/events | Stream status events using fetch with the session header. Forward the last event ID as `Last-Event-ID`. Fall back to history on disconnect or a gap. |
-| POST /api/tasks/{id}/interactions | Send a UUID `interaction_id`, `action`, `input` and `expected_revision` (required on all conversation-capable services). Replies also require `question_id`. A 202 receipt confirms recording. Look for an applied or rejected event. |
+| POST /api/tasks/{id}/interactions | Send a UUID `interaction_id`, `action`, `input` and `expected_revision` (required on all portable or conversation-capable services). Replies also require `question_id`. A 202 receipt confirms recording. Look for an applied or rejected event. |
 | POST /api/tasks/{id}/cancel | Requests cancellation. Read history for the terminal outcome. |
 
 For a follow-up, include a top-level `parent_task_id` when starting a new task.
@@ -42,6 +42,26 @@ snapshot of a completed task. A missing or partial snapshot fails the request.
 The coordinator takes `parent_revision` from the selected event’s interaction
 revision. For live edits, `restore` takes `input: {"content_revision": 1}`
 and the current `expected_revision`. It creates a new revision.
+
+## Portable discovery and controls
+
+See the [six-service setup and request examples](../docs/portable.md) and
+[coordinator OpenAPI](https://github.com/Relayna/relayna-protocol/blob/main/contracts/preview/coordinator.openapi.yaml).
+The coordinator recognizes a paired `relayna.service.v1` flag and
+`service_profile` through Gateway. It omits inconsistent registrations.
+Portable entries retain their profile and a common `interaction` form.
+Only conversational entries have a `conversation` descriptor. Legacy
+interactive registrations retain their original catalog shape.
+
+Use the mode and backend from the profile. Standard entries have
+`actions: []` and accept no interactions. Interactive entries use explicit
+actions only. Offer the intersection of descriptor actions and the current
+event's `meta.interaction.allowed_actions`. Use the separate cancel endpoint
+only if `service_profile.cancellation` is true. Unsupported controls return
+422. A stale revision, stale question or currently unavailable action
+returns 409. Read the latest history before choosing another action.
+An immutable standard result without interaction metadata has parent
+revision zero. Omit `content_revision` unless the parent supports snapshots.
 
 ## Conversation API
 
@@ -117,8 +137,10 @@ Use 1–12 nodes with unique case-sensitive IDs matching
 Dependencies default to `[]` and must be distinct, known and acyclic.
 The coordinator discovers registrations through Gateway using the
 `<service>.key` files in its private key directory. Register other compatible
-services with their own scoped keys and conversation grants. Only discovered
-`read_only` services with a strategy other than `clarify` can run automatically.
+services with scoped keys and task grants. Add conversation grants only
+for conversational services. Only discovered `read_only` services with
+a strategy other than `clarify` can run automatically. Standard and
+interactive steps use the portable profile's output and side effects.
 
 Omit `text` on dependents and omit all parent metadata. A dependent must
 accept a string `text` input. The coordinator checks the graph and static

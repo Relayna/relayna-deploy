@@ -111,7 +111,7 @@ def provision_gateway(
         or registered["route_pattern"] != route
         or (registered["upstream_base_url"] or "").rstrip("/") != upstream
         or not registered["access"].get("relayna_tasks")
-        or (conversation and not registered["access"].get("relayna_conversation"))
+        or bool(registered["access"].get("relayna_conversation")) != conversation
         or set(registered["allowed_methods"]) != {"GET", "POST"}
         or not registered["credential_configured"]
         or not registered["enabled"]
@@ -186,7 +186,8 @@ def register_studio(studio, token, upstream, *, registration=REGISTRATION, name=
         raise RuntimeError(f"Studio's existing {registration} service has a different upstream or auth mode")
     model = request(studio, f"/studio/services/{registration}/refresh", token=token, method="POST")
     flags = model["capabilities"]["feature_flags"]
-    require("spooltail.task_history.v1" in flags, "Studio discovered the task history profile")
+    require("spooltail.task_history.v1" in flags or "relayna.task_history.v1" in flags,
+            "Studio discovered the task history profile")
     return flags
 
 

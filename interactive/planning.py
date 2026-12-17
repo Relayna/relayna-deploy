@@ -122,9 +122,28 @@ def source_text(value):
         raise HTTPException(409, "No usable sources to pass on") from None
 
 
+def capability(item):
+    return item.get("conversation") or item.get("service_profile") or {}
+
+
 def automatic(item):
-    capability = item.get("conversation") or {}
-    return capability.get("side_effects") == "read_only" and capability["strategy"] != "clarify"
+    options = capability(item)
+    return options.get("side_effects") == "read_only" and options.get("strategy") != "clarify"
+
+
+def check_sources(payload, request, previous=None):
+    for key in ("text", "query"):
+        if key not in payload:
+            continue
+        value = payload[key]
+        if isinstance(value, str) and value.strip():
+            if value in request or (key == "query" and value == (previous or {}).get("query")):
+                continue
+            if key == "query" and (match := re.search(re.escape(value.strip()), request, re.IGNORECASE)):
+                # Preserve the actual source spelling, never send an invented query.
+                payload[key] = match[0]
+                continue
+        raise HTTPException(422, "Use only the supplied source text and queries")
 
 
 def task(service, **payload):
@@ -134,7 +153,7 @@ def task(service, **payload):
 REVIEW = {"review": True}
 
 
-def local_plan(text, previous):
+def local_plan(text, previous, *, portable=False):
     """Parse only complete requests. Unknown clauses go to clarification or the optional planner."""
     text = re.sub(r"^please\s+", "", text.strip().rstrip(".!?"), flags=re.IGNORECASE)
     if previous:
@@ -161,8 +180,11 @@ def local_plan(text, previous):
         ).removesuffix(", then")
         text = re.sub(r"then summarizing\b", "then summarize", text, flags=re.IGNORECASE)
     steps = []
+    verbs = "remove duplicates|deduplicate|let me review|review|translate|summarize"
+    if portable:
+        verbs += "|prepare a report|make a report|send for approval"
     for clause in re.split(
-        r"(?:,\s*(?:then )?|\s+(?:and then|then|and) )(?=(?:remove duplicates|deduplicate|let me review|review|translate|summarize)\b)",
+        rf"(?:,\s*(?:then )?|\s+(?:and then|then|and) )(?=(?:{verbs})\b)",
         text,
         flags=re.IGNORECASE,
     ):
@@ -174,6 +196,10 @@ def local_plan(text, previous):
             steps.append(task("filter"))
         elif re.fullmatch(r"(?:let me )?review(?: the)?(?: sources| results)?", clause, re.IGNORECASE):
             steps.append(REVIEW)
+        elif portable and clause.lower() in ("prepare a report", "make a report"):
+            steps.append(task("report"))
+        elif portable and clause.lower() == "send for approval":
+            steps.append(task("review"))
         elif match := re.fullmatch(r"translate(?: (.+?))? (?:into|to) ([\w-]+)", clause, re.IGNORECASE):
             payload = {"language": match[2]}
             if match[1] and match[1].lower() not in {"it", "this", "them", "the sources", "the results"}:
@@ -190,7 +216,7 @@ def local_plan(text, previous):
     return steps
 
 
-def validate_steps(steps, catalog, last, request):
+def validate_steps(steps, catalog, last, request, previous=None):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 6:
         raise HTTPException(422, "Choose up to six steps")
     result = []
@@ -215,10 +241,9 @@ def validate_steps(steps, catalog, last, request):
         use_parent = "text" in schema.get("properties", {}) and "text" not in payload
         if use_parent and not (last or result):
             raise HTTPException(422, "Supply source text or complete a task first")
-        if "text" in payload and (
-            result or not isinstance(payload["text"], str) or payload["text"] not in request
-        ):
+        if "text" in payload and result:
             raise HTTPException(422, "Supply the original source text")
+        check_sources(payload, request, previous)
         check_input(schema, {**payload, "text": "source"} if use_parent else payload)
         result.append({**step, "turn_id": str(uuid4()), "use_parent": use_parent})
     return result
@@ -246,7 +271,7 @@ async def plan_turn(coord, state, text, *, workflows=False):
     allow_graph = workflows and not state["review_required"] and not re.search(r"\breview\b", text, re.IGNORECASE)
     if parallel and not allow_graph:
         return [], "Review the sources separately before starting parallel work."
-    steps = None if parallel else local_plan(text, search)
+    steps = None if parallel else local_plan(text, search, portable=os.getenv("INTERACTIVE_PORTABLE") == "1")
     if steps is None and os.getenv("PLANNER_KEY_FILE"):
         # Never include service results, worker replies, credentials or task identifiers.
         context = {
@@ -258,7 +283,7 @@ async def plan_turn(coord, state, text, *, workflows=False):
         if allow_graph:
             context["workflows_enabled"] = True
         choices = [
-            {"id": s["id"], "input_schema": s["interaction"]["input_schema"], **s["conversation"]}
+            {"id": s["id"], "input_schema": s["interaction"]["input_schema"], **capability(s)}
             for s in catalog.values()
         ]
         plan = await coord.plan(text, choices, context=context)
@@ -276,26 +301,13 @@ async def plan_turn(coord, state, text, *, workflows=False):
                 # Only the coordinator can fill this field from a dependency.
                 if node.depends_on and node.payload.get("text") in ("", None):
                     node.payload.pop("text", None)
-                for field in ("text", "query"):
-                    if field not in node.payload:
-                        continue
-                    value = node.payload[field]
-                    if isinstance(value, str) and value.strip():
-                        if value in text:
-                            continue
-                        if field == "query":
-                            # Preserve the actual source spelling, never send an invented query.
-                            match = re.search(re.escape(value.strip()), text, re.IGNORECASE)
-                            if match:
-                                node.payload[field] = match[0]
-                                continue
-                    raise HTTPException(422, "Use only the supplied source text and queries")
+                check_sources(node.payload, text)
             return graph, None
         if set(plan) == {"steps"}:
             steps = plan["steps"]
     if not steps:
         return [], "Please specify a service and its input. Try “Search for solar energy”."
-    result = validate_steps(steps, catalog, last, text)
+    result = validate_steps(steps, catalog, last, text, search)
     if re.search(r"\breview\b", text, re.IGNORECASE):
         if re.search(r"\breview (?:the )?(?:sources|results)\b", text, re.IGNORECASE):
             # A single source review must precede prose, even if the model
@@ -304,7 +316,7 @@ async def plan_turn(coord, state, text, *, workflows=False):
                 result.remove(REVIEW)
             boundary = 0
             for step in result:
-                if step == REVIEW or catalog[step["service"]]["conversation"]["output"] != "sources":
+                if step == REVIEW or capability(catalog[step["service"]])["output"] != "sources":
                     break
                 boundary += 1
             if not boundary:
