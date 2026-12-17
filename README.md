@@ -13,6 +13,7 @@ These are **development references**. Keep the listeners private. Spooltail gRPC
 | Run [Examples](https://github.com/Relayna/relayna-examples) against a worker | [Developer override](profiles/developer.compose.yaml) publishes SDK and Spooltail on loopback | [Developer values](profiles/developer.values.yaml) |
 | Investigate tasks in Studio | `--profile studio` | [Observable values](profiles/observable.values.yaml) |
 | Run the full echo smoke test | `--profile gateway --profile studio` | [Default chart](helm/relayna) |
+| Run parallel searches, rerun one branch and prepare a report | [Workflow preview](docs/interactive.md#run-the-workflow-preview) with five private workers | Compose only |
 | Review search results, translate and summarize them | [Conversation preview](docs/interactive.md#run-the-conversation-preview) with a local fixture | Compose only |
 | Answer a translation question and approve a summary | [Interactive preview](docs/interactive.md) with companion images | Compose only |
 | Run the handler in Cell | [Cell override](profiles/cell.compose.yaml) on a trusted Linux host | Requires a separate supervisor |

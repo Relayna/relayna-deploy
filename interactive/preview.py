@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 from pathlib import Path
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from smoke import provision_gateway, register_studio, request, require, until_ready
@@ -17,10 +18,15 @@ COORDINATOR = "http://coordinator:8080"
 RUN = Path("/run")
 PRICES = {"translate": 0.02, "summarize": 0.01}
 TASK_PRICES = {"search": 0.005, "filter": 0.002}
+WORKFLOW_PRICES = {"report": 0.003}
 INTERACTIONS = "/tasks/{task_id}/interactions"
 
 
 def prices():
+    if os.getenv("INTERACTIVE_WORKFLOWS") == "1":
+        require(os.getenv("INTERACTIVE_CONVERSATION") == "1", "workflows require conversation mode")
+        require(os.getenv("INTERACTIVE_WINDOW_SECONDS", "manual") == "manual", "workflows require manual finish")
+        return PRICES | TASK_PRICES | WORKFLOW_PRICES
     if os.getenv("INTERACTIVE_CONVERSATION") == "1":
         return PRICES | TASK_PRICES
     return PRICES
@@ -57,7 +63,7 @@ def provision():
             registration=service, name=name, credential=auth_file(service).read_text().strip(),
             conversation=os.getenv("INTERACTIVE_CONVERSATION") == "1",
             endpoint_pricing_rules=[{
-                "method": "POST", "path_template": "/tasks" if service in TASK_PRICES else INTERACTIONS,
+                "method": "POST", "path_template": "/tasks" if service not in PRICES else INTERACTIONS,
                 "cost_mode": "fixed", "estimated_cost_usd": price,
             }],
         )
@@ -101,7 +107,7 @@ def wait_for_status(api, task_id, status):
 
 
 def check_pricing(service, task_id, count=1):
-    path = "/tasks" if service in TASK_PRICES else INTERACTIONS.format(task_id=task_id)
+    path = "/tasks" if service not in PRICES else INTERACTIONS.format(task_id=task_id)
     key = key_file(service).read_text().strip()
     # The ledger can lag the durable receipt.
     for _ in range(20):
@@ -235,9 +241,52 @@ def verify_conversation():
     print("Conversation workflow passed")
 
 
+def verify_workflows():
+    """Submit a two-parent join, then replace one branch on a disposable offline fixture."""
+    require(os.getenv("INTERACTIVE_WORKFLOWS") == "1", "workflow preview enabled")
+    headers = {"X-Demo-Session": str(uuid4())}
+    cid = str(uuid4())
+    path = "/api/conversations/" + cid
+
+    def submit(**turn):
+        request(COORDINATOR, path + "/messages", method="POST", headers=headers,
+                payload={"turn_id": str(uuid4()), **turn})
+        deadline = time.monotonic() + 90
+        with urlopen(Request(COORDINATOR + path + "/events", headers=headers), timeout=25) as stream:
+            for line in stream:
+                if time.monotonic() >= deadline:
+                    break
+                if line.startswith(b"data: "):
+                    detail = json.loads(line[6:])
+                    graph = detail["workflow"]
+                    if graph["status"] != "running":
+                        require(graph["status"] == "completed", "workflow completed successfully")
+                        return {node["id"]: node for node in graph["nodes"]}
+        raise RuntimeError("Workflow stream ended or timed out before completion")
+
+    request(COORDINATOR, "/api/conversations", method="POST", headers=headers, payload={"conversation_id": cid})
+    first = submit(workflow={"nodes": [
+        {"id": "a", "service": "search", "payload": {"query": "solar"}},
+        {"id": "b", "service": "search", "payload": {"query": "wind"}},
+        {"id": "join", "service": "report", "payload": {"title": "Energy"}, "depends_on": ["a", "b"]},
+    ]})
+    second = submit(rerun={"node_id": "a", "payload": {"query": "hydro"}})
+    require(first["b"] == second["b"], "unaffected search reused")
+    for key in ("a", "join"):
+        require(first[key]["task_id"] != second[key]["task_id"] and second[key]["generation"] == 2,
+                f"{key} recomputed")
+    for nodes, query in ((first, "solar"), (second, "hydro")):
+        task = nodes["join"]["task_id"]
+        page = request(COORDINATOR, f"/api/tasks/{task}/history", headers=headers)
+        text = page["events"][-1]["result"]["text"]
+        require(text.startswith("# Energy") and query in text and "wind" in text, "joined fixture results")
+        check_pricing("report", task)
+    print("Parallel workflow passed")
+
+
 if __name__ == "__main__":
     commands = {"init": initialize, "provision": provision, "verify": verify,
-                "verify-conversation": verify_conversation}
+                "verify-conversation": verify_conversation, "verify-workflows": verify_workflows}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=commands)
     commands[parser.parse_args().command]()

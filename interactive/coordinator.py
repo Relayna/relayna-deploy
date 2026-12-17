@@ -174,6 +174,18 @@ class Coordinator:
                 "Use the prior query for refinements. Never invent source material or choose "
                 'an interaction. For explanations or missing information return {"reply":"..."}.'
             )
+            if context.get("workflows_enabled"):
+                goal += (
+                    ' For parallel branches or joins, instead return {"workflow":{"nodes":'
+                    '[{"id":"a","service":"id","payload":{},"depends_on":[]}]}}. '
+                    "Use 1-12 nodes with distinct short alphanumeric IDs starting with a letter. "
+                    "Only use listed services. Copy queries and root text exactly from the request. "
+                    "Each dependent must accept text. Always omit its text, supplied from the completed "
+                    "dependencies in order. Omit text even when the input schema requires it. "
+                    "Do not insert placeholders, node names or template strings in the payload. "
+                    "A filter taking input from node a has payload {} and depends_on [\"a\"]. "
+                    "Never use a graph for a review or supply parent metadata."
+                )
         if child:
             goal += " Omit text. The server supplies the parent result."
         try:
@@ -528,6 +540,7 @@ async def services(actor: Session):
     return {
         "services": await actor[0].catalog(),
         "conversation_enabled": actor[0].conversations is not None,
+        "workflows_enabled": bool(actor[0].conversations and actor[0].conversations.workflows),
         "planner_enabled": bool(os.getenv("PLANNER_KEY_FILE")),
     }
 
@@ -626,6 +639,18 @@ async def conversation_detail(conversation_id: UUID, actor: ConversationSession)
     return actor[0].detail(actor[1], str(conversation_id))
 
 
+@app.get("/api/conversations/{conversation_id}/events")
+async def conversation_events(conversation_id: UUID, actor: ConversationSession):
+    conversations, owner = actor
+    cid = str(conversation_id)
+    conversations.load(owner, cid)
+    return StreamingResponse(
+        conversations.events(owner, cid),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/api/conversations/{conversation_id}/messages")
 async def message(conversation_id: UUID, body: Turn, actor: ConversationSession):
     return await actor[0].send(actor[1], str(conversation_id), body)
@@ -633,7 +658,11 @@ async def message(conversation_id: UUID, body: Turn, actor: ConversationSession)
 
 @app.post("/api/tasks/{task}/interactions", status_code=202)
 async def edit(task: str, body: Instruction, actor: Session):
-    return await actor[0].edit(actor[1], task, body)
+    coord, owner = actor
+    receipt = await coord.edit(owner, task, body)
+    if coord.conversations:
+        await coord.conversations.touch(owner, task)
+    return receipt
 
 
 @app.post("/api/tasks/{task}/cancel", status_code=202)
@@ -643,6 +672,8 @@ async def cancel(task: str, actor: Session):
     result = await coord.call(service, f"/tasks/{task}/cancel", cancel=True)
     if result.get("task_id") != task:
         raise HTTPException(502, "Unexpected cancellation receipt")
+    if coord.conversations:
+        await coord.conversations.touch(owner, task)
     return result
 
 

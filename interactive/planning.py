@@ -18,6 +18,25 @@ def digest(data: object) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+class Node(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,47}$")
+    service: str
+    payload: dict
+    depends_on: list[str] = Field(default_factory=list, max_length=11)
+
+
+class Workflow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    nodes: list[Node] = Field(min_length=1, max_length=12)
+
+
+class Rerun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    node_id: str
+    payload: dict
+
+
 class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     turn_id: UUID
@@ -205,7 +224,7 @@ def validate_steps(steps, catalog, last, request):
     return result
 
 
-async def plan_turn(coord, state, text):
+async def plan_turn(coord, state, text, *, workflows=False):
     search, last = state.get("search"), state.get("last")
     if re.fullmatch(r"(?:continue|stop|approve|finish|cancel)[.!]?", text, re.IGNORECASE):
         return [], "Use the explicit review or task controls for that decision."
@@ -223,7 +242,11 @@ async def plan_turn(coord, state, text):
         return [], explanation
 
     catalog = {s["id"]: s for s in await coord.catalog() if automatic(s)}
-    steps = local_plan(text, search)
+    parallel = workflows and re.search(r"\b(?:parallel|concurrently|simultaneously)\b", text, re.IGNORECASE)
+    allow_graph = workflows and not state["review_required"] and not re.search(r"\breview\b", text, re.IGNORECASE)
+    if parallel and not allow_graph:
+        return [], "Review the sources separately before starting parallel work."
+    steps = None if parallel else local_plan(text, search)
     if steps is None and os.getenv("PLANNER_KEY_FILE"):
         # Never include service results, worker replies, credentials or task identifiers.
         context = {
@@ -232,6 +255,8 @@ async def plan_turn(coord, state, text):
             "search": search,
             "review_required": state["review_required"],
         }
+        if allow_graph:
+            context["workflows_enabled"] = True
         choices = [
             {"id": s["id"], "input_schema": s["interaction"]["input_schema"], **s["conversation"]}
             for s in catalog.values()
@@ -239,6 +264,33 @@ async def plan_turn(coord, state, text):
         plan = await coord.plan(text, choices, context=context)
         if set(plan) == {"reply"} and isinstance(plan["reply"], str):
             return [], plan["reply"][:2000]
+        if set(plan) == {"workflow"}:
+            if not allow_graph:
+                raise HTTPException(422, "A workflow cannot replace a review")
+            try:
+                graph = Workflow.model_validate(plan["workflow"])
+            except ValidationError:
+                raise HTTPException(422, "Invalid workflow plan") from None
+            for node in graph.nodes:
+                # Some planners emit a required schema field as a blank placeholder.
+                # Only the coordinator can fill this field from a dependency.
+                if node.depends_on and node.payload.get("text") in ("", None):
+                    node.payload.pop("text", None)
+                for field in ("text", "query"):
+                    if field not in node.payload:
+                        continue
+                    value = node.payload[field]
+                    if isinstance(value, str) and value.strip():
+                        if value in text:
+                            continue
+                        if field == "query":
+                            # Preserve the actual source spelling, never send an invented query.
+                            match = re.search(re.escape(value.strip()), text, re.IGNORECASE)
+                            if match:
+                                node.payload[field] = match[0]
+                                continue
+                    raise HTTPException(422, "Use only the supplied source text and queries")
+            return graph, None
         if set(plan) == {"steps"}:
             steps = plan["steps"]
     if not steps:
@@ -269,11 +321,16 @@ async def plan_turn(coord, state, text):
     return result, None
 
 
-async def plan_edit(coord, details, allowed, text):
+async def plan_edit(coord, details, allowed, text, *, native_only=False):
     actions = {a["name"]: a for a in details["interaction"]["actions"] if a["name"] in allowed}
     if "message" not in actions:
         raise HTTPException(409, "This task cannot receive messages")
     action, data = "message", {"text": text}
+    # Advanced workers have the draft and revision history needed to interpret
+    # the entire request. A single proposed action would discard that context.
+    if native_only:
+        check_input(actions[action]["input_schema"], data)
+        return action, data
     edits = {
         name: actions[name]
         for name in ("change_tone", "change_language", "set_length", "update_glossary")
@@ -282,8 +339,10 @@ async def plan_edit(coord, details, allowed, text):
     # Leave questions, scoped edits, restoration, decisions and the worker's own
     # command syntax intact. Only the user's words and edit schemas reach the model.
     native = re.search(
-        r"\b(?:paragraph|undo|restore|clarify|finish|approve|cancel|pause|resume|stop|continue|review)\b"
-        r"|^(?:please )?(?:why|what|how|which|explain|translate|change language to|switch to|keep|prefer|ask me)\b"
+        r"\b(?:paragraph|opening|introduction|conclusion|section|sentence|heading|preview|previous|original|"
+        r"version|revision|v\d+|earlier|board|undo|restore|clarify|finish|approve|cancel|pause|resume|stop|"
+        r"continue|review|why|what|how|which|explain|and|then|also|but|while)\b|[?;\n]|[.!]\s"
+        r"|^(?:please )?(?:translate|change language to|switch to|keep|prefer|ask me)\b"
         r"|^(?:make (?:it )?|use )?(?:formal|casual|neutral|\d+ bullets?)[.!]?$|^use .+ (?:for|instead of) ",
         text,
         re.IGNORECASE,
