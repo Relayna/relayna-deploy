@@ -72,6 +72,10 @@ Only Gateway and Studio publish host ports. For alternate ports, [set overrides 
 
 PostgreSQL and Redis have health checks. Studio waits for its migration and backend. Gateway depends on a healthy SDK, PostgreSQL and Redis, but does not have a Compose health check of its own. [Check the listeners and run smoke.py](verify.md) after startup.
 
+## Interactive preview
+
+The [interactive guide](interactive.md) uses a separate Compose project and companion images. The overlay adds two private workers, a loopback coordinator and two setup jobs to the governed selection. Startup provisions Gateway and Studio. Use a fresh, disposable project for this path.
+
 ## Stop the selected profile
 
 Repeat the exact files, profiles and project options used for startup. For example, to stop only the governed project above and retain the named volumes, run the following.

@@ -1,0 +1,130 @@
+# Local preview only. Combine with compose.yaml and the gateway and studio profiles.
+name: relayna-interactive
+
+x-studio-preview: &studio-preview
+  image: ${RELAYNA_STUDIO_BACKEND_IMAGE:-relayna-local/studio-backend:interactive}
+  pull_policy: never
+  environment:
+    RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS: sdk,gateway,translate,summarize
+    RELAYNA_STUDIO_GATEWAY_SERVICE_MAP: '{"reference":"reference","translate":"translate","summarize":"summarize"}'
+
+x-example-env: &example-env
+  SPOOLTAIL_TARGET: spooltail:7443
+  SPOOLTAIL_WS_URL: ws://spooltail:7474/ws
+  INTERACTIVE_AUTH_FILE: /run/interactive-auth/token
+  INTERACTIVE_STATE_DIR: /state
+  INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-manual}
+
+x-example: &example
+  image: ${RELAYNA_INTERACTIVE_EXAMPLES_IMAGE:-relayna-local/examples:interactive}
+  pull_policy: never
+  restart: on-failure
+  depends_on:
+    interactive-init:
+      condition: service_completed_successfully
+    spooltail:
+      condition: service_started
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).close()"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+x-coordinator: &coordinator
+  image: ${RELAYNA_COORDINATOR_IMAGE:-relayna-local/coordinator:interactive}
+  pull_policy: never
+
+services:
+  gateway:
+    image: ${RELAYNA_GATEWAY_IMAGE:-relayna-local/gateway:interactive}
+  spooltail:
+    image: ${RELAYNA_SPOOLTAIL_IMAGE:-relayna-local/spooltail:interactive}
+  sdk:
+    image: ${RELAYNA_SDK_IMAGE:-relayna-local/sdk:interactive}
+    environment:
+      SPOOLTAIL_BROKER_VERSION: ${SPOOLTAIL_BROKER_VERSION:-0.0.9}
+  studio-migrate: *studio-preview
+  studio-backend: *studio-preview
+  studio:
+    image: ${RELAYNA_STUDIO_IMAGE:-relayna-local/studio:interactive}
+    pull_policy: never
+
+  interactive-init:
+    <<: *coordinator
+    network_mode: none
+    command: [python, preview.py, init]
+    volumes:
+      - translate-auth:/run/translate-auth
+      - summarize-auth:/run/summarize-auth
+
+  translate:
+    <<: *example
+    environment:
+      <<: *example-env
+      INTERACTIVE_SERVICE: translate
+      GATEWAY_URL: http://gateway:8080
+    volumes:
+      - translate-auth:/run/interactive-auth:ro
+      - translate-state:/state
+
+  summarize:
+    <<: *example
+    environment:
+      <<: *example-env
+      INTERACTIVE_SERVICE: summarize
+    volumes:
+      - summarize-auth:/run/interactive-auth:ro
+      - summarize-state:/state
+
+  interactive-provision:
+    <<: *coordinator
+    entrypoint: [python, preview.py]
+    command: [provision]
+    depends_on:
+      translate:
+        condition: service_healthy
+      summarize:
+        condition: service_healthy
+      gateway:
+        condition: service_started
+      studio:
+        condition: service_healthy
+    environment:
+      INTERACTIVE_WINDOW_SECONDS: ${INTERACTIVE_WINDOW_SECONDS:-manual}
+      RELAYNA_GATEWAY_ADMIN_TOKEN: ${RELAYNA_GATEWAY_ADMIN_TOKEN:?Run python3 build.py --init-env}
+      RELAYNA_STUDIO_OPERATOR_TOKEN: ${RELAYNA_STUDIO_OPERATOR_TOKEN:?Run python3 build.py --init-env}
+    volumes:
+      - translate-auth:/run/translate-auth:ro
+      - summarize-auth:/run/summarize-auth:ro
+      - interactive-keys:/run/interactive-keys
+
+  coordinator:
+    <<: *coordinator
+    depends_on:
+      interactive-provision:
+        condition: service_completed_successfully
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      INTERACTIVE_KEYS_DIR: /run/interactive-keys
+      INTERACTIVE_STATE_DIR: /state
+      INTERACTIVE_STATIC_DIR: /ui
+      INTERACTIVE_ORIGIN: http://127.0.0.1:${RELAYNA_COORDINATOR_PORT:-18392}
+    volumes:
+      - interactive-keys:/run/interactive-keys:ro
+      - coordinator-state:/state
+      - ${INTERACTIVE_UI_DIR:-./.local/interactive-ui}:/ui:ro
+    ports:
+      - 127.0.0.1:${RELAYNA_COORDINATOR_PORT:-18392}:8080
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  translate-auth:
+  summarize-auth:
+  interactive-keys:
+  translate-state:
+  summarize-state:
+  coordinator-state:
