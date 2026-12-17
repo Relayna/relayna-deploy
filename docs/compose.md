@@ -74,7 +74,7 @@ PostgreSQL and Redis have health checks. Studio waits for its migration and back
 
 ## Interactive preview
 
-The [interactive guide](interactive.md) uses a separate Compose project and companion images. The overlay adds two private workers, a loopback coordinator and two setup jobs to the governed selection. Startup provisions Gateway and Studio. Use a fresh, disposable project for this path.
+The [interactive guide](interactive.md) uses a separate Compose project and companion images. The overlay adds two private workers, a loopback coordinator and two setup jobs to the governed selection. The [conversation profile](interactive.md#run-the-conversation-preview) adds two more private workers and a local search fixture. Startup provisions Gateway and Studio. Use a fresh, disposable project for this path.
 
 ## Stop the selected profile
 

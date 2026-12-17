@@ -1,5 +1,6 @@
 """Exercise the browser boundary with an isolated fake Gateway and a real SQLite file."""
 
+import asyncio
 import json
 import os
 import tempfile
@@ -145,6 +146,31 @@ class CoordinatorTests(unittest.TestCase):
         response = client.post("/api/tasks", json=data)
         self.assertEqual(response.status_code, 202, response.text)
         return response.json()["task_id"]
+
+    def test_catalog_limits_cold_keys_and_retries_only_unavailable_services(self):
+        client = self.client()
+        active = peak = 0
+        calls = {}
+
+        async def discover(req):
+            nonlocal active, peak
+            name = req.url.path.split("/")[2]
+            calls[name] = calls.get(name, 0) + 1
+            active += 1
+            peak = max(active, peak)
+            await asyncio.sleep(0)
+            active -= 1
+            if name == "legacy":
+                return httpx.Response(403)
+            if name == "malformed" or (name == "translate" and calls[name] == 1):
+                return httpx.Response(503)
+            return self.gateway(req)
+
+        app.state.coordinator.client._transport = httpx.MockTransport(discover)
+        services = client.get("/api/services").json()["services"]
+        self.assertEqual([s["id"] for s in services], ["summarize", "translate"])
+        self.assertLessEqual(peak, 2)
+        self.assertEqual(calls, {"legacy": 1, "malformed": 2, "summarize": 1, "translate": 2})
 
     def test_catalog_and_ownership(self):
         c = self.client()

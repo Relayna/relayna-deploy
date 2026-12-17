@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import re
@@ -15,73 +14,30 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
+from conversations import Conversations, NewConversation, Turn
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from jsonschema import Draft202012Validator, SchemaError
-from pydantic import BaseModel, ConfigDict, Field
+from planning import (
+    RESERVED,
+    Instruction,
+    Submission,
+    automatic,
+    check_input,
+    conversation_descriptor,
+    digest,
+    source_text,
+)
 
 SERVICE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}")
-RESERVED = {"parent_task_id", "parent_service", "parent_revision"}
 PLANNER = "https://api.openai.com/v1/chat/completions"
-
-
-def digest(data: object) -> str:
-    return hashlib.sha256(
-        json.dumps(data, sort_keys=True, allow_nan=False).encode()
-    ).hexdigest()
-
-
-class Submission(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    turn_id: UUID
-    service: str | None = None
-    payload: dict | None = None
-    prompt: str | None = Field(default=None, min_length=1, max_length=20000)
-    parent_task_id: str | None = None
-
-
-class Instruction(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    interaction_id: UUID
-    action: str | None = None
-    input: dict | None = None
-    prompt: str | None = Field(default=None, min_length=1, max_length=2500)
-    question_id: str | None = None
-    expected_revision: int | None = Field(default=None, strict=True, ge=0)
-
-
-def check_input(schema: dict, data: object) -> None:
-    # The preview accepts local, flat schemas only. Never dereference a URL.
-    def check_keys(obj):
-        if isinstance(obj, dict):
-            if any(k.startswith("$") for k in obj):
-                raise HTTPException(502, "Unsupported service schema")
-            for v in obj.values():
-                check_keys(v)
-        elif isinstance(obj, list):
-            for v in obj:
-                check_keys(v)
-
-    check_keys(schema)
-    try:
-        Draft202012Validator.check_schema(schema)
-        valid = (
-            isinstance(data, dict)
-            and set(data) <= set(schema.get("properties", {}))
-            and Draft202012Validator(schema).is_valid(data)
-        )
-    except SchemaError:
-        raise HTTPException(502, "Invalid service schema") from None
-    if not valid:
-        raise HTTPException(
-            422, "Check the required fields and allowed values for this service"
-        )
 
 
 class Coordinator:
     def __init__(self, state: Path, keys: Path, client: httpx.AsyncClient):
         self.keys, self.client = keys, client
+        # Gateway can verify two cold service keys at once across the preview.
+        self.discovery_slots = asyncio.Semaphore(2)
         state.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(state / "sessions.sqlite")
         self.db.row_factory = sqlite3.Row
@@ -116,19 +72,22 @@ class Coordinator:
             raise HTTPException(404, "Task not found")
         return row
 
-    async def call(self, service, path, *, body=None, params=None, cancel=False):
+    def authorization(self, service):
         if not SERVICE.fullmatch(service):
             raise HTTPException(404, "Unknown service")
         try:
             key = (self.keys / (service + ".key")).read_text().strip()
         except OSError:
             raise HTTPException(404, "Unknown service") from None
+        return {"Authorization": "Bearer " + key}
+
+    async def call(self, service, path, *, body=None, params=None, cancel=False):
         try:
             response = await self.client.request(
                 "POST" if body is not None or cancel else "GET",
                 f"/services/{service}{path}",
                 params=params,
-                headers={"Authorization": "Bearer " + key},
+                headers=self.authorization(service),
                 json=body,
             )
             if response.status_code >= 400:
@@ -172,14 +131,22 @@ class Coordinator:
             or descriptor.get("version") != "1.0"
         ):
             raise HTTPException(409, "Service does not support interactive tasks v1")
-        return {"id": service, "interaction": descriptor}
+        result = {"id": service, "interaction": descriptor}
+        if "relayna.conversation.v1" in caps["feature_flags"]:
+            result["conversation"] = conversation_descriptor(caps.get("conversation"))
+        return result
 
     async def catalog(self):
         async def discover(name):
-            try:
-                return await self.describe(name)
-            except HTTPException:
-                return None
+            for attempt in range(2):
+                try:
+                    async with self.discovery_slots:
+                        return await self.describe(name)
+                except HTTPException as exc:
+                    if attempt or exc.status_code != 503:
+                        return None
+                    # Release the slot before retrying a transient read.
+                    await asyncio.sleep(0.25)
 
         discovered = await asyncio.gather(
             *(
@@ -190,7 +157,7 @@ class Coordinator:
         )
         return [item for item in discovered if item]
 
-    async def plan(self, prompt, choices, *, editing=False, child=False):
+    async def plan(self, prompt, choices, *, editing=False, child=False, context=None):
         path = os.getenv("PLANNER_KEY_FILE")
         if not path:
             raise HTTPException(422, "Choose a service or action and use its form")
@@ -199,6 +166,14 @@ class Coordinator:
             if editing
             else "Return a JSON object with service (its id) and payload. Choose one service."
         )
+        if context is not None:
+            goal = (
+                'Return JSON {"steps":[{"service":"id","payload":{}}]} with at most six steps. '
+                'Use {"review":true} between steps when the user asks to review. '
+                "For follow-ups on previous output and for chained steps omit text. "
+                "Use the prior query for refinements. Never invent source material or choose "
+                'an interaction. For explanations or missing information return {"reply":"..."}.'
+            )
         if child:
             goal += " Omit text. The server supplies the parent result."
         try:
@@ -219,7 +194,11 @@ class Coordinator:
                         {
                             "role": "user",
                             "content": json.dumps(
-                                {"choices": choices, "request": prompt}
+                                {
+                                    "choices": choices,
+                                    "request": prompt,
+                                    "context": context,
+                                }
                             ),
                         },
                     ],
@@ -244,6 +223,60 @@ class Coordinator:
             raise HTTPException(502, "Unexpected task status")
         return event
 
+    async def history(self, service, task, after=None):
+        page = await self.call(
+            service, "/history/" + task, params={"after": after} if after else None
+        )
+        if (
+            page.get("task_id") != task
+            or not isinstance(page.get("events"), list)
+            or any(
+                not isinstance(event, dict) or event.get("task_id") != task
+                for event in page["events"]
+            )
+        ):
+            raise HTTPException(502, "Unexpected history response")
+        return page
+
+    async def retained(self, service, task):
+        after = None
+        seen = set()
+        while events := (await self.history(service, task, after))["events"]:
+            for event in events:
+                yield event
+            after = events[-1].get("event_id")
+            if not isinstance(after, str) or not after or after in seen:
+                raise HTTPException(409, "Incomplete history cursor")
+            seen.add(after)
+
+    async def parent_event(self, owner, task, selected):
+        service = self.owned(owner, task)["service"]
+        event = await self.latest(service, task)
+        if event.get("status") != "completed":
+            raise HTTPException(409, "The parent needs a completed text result")
+        if selected is not None:
+
+            def matches(item):
+                meta = (item.get("meta") or {}).get("conversation") or {}
+                return (
+                    type(meta.get("content_revision")) is int
+                    and meta["content_revision"] == selected
+                    and not meta.get("partial")
+                    and item.get("status") in {"running", "completed"}
+                    and isinstance((item.get("result") or {}).get("text"), str)
+                )
+
+            if not matches(event):
+                async for item in self.retained(service, task):
+                    if matches(item):
+                        event = item
+                        break
+                else:
+                    raise HTTPException(409, "Published snapshot unavailable")
+        if ((event.get("meta") or {}).get("conversation") or {}).get("partial"):
+            raise HTTPException(409, "Partial results cannot be reused")
+        return service, event
+
     async def reconcile(self, owner):
         # A timeout can hide a successful publish. Read only, never create tasks on reload.
         pending = self.db.execute(
@@ -260,8 +293,14 @@ class Coordinator:
 
         await asyncio.gather(*(check(row) for row in pending))
 
-    async def start(self, owner, submission):
-        fingerprint = digest(submission.model_dump(mode="json"))
+    async def start(self, owner, submission, *, planned=False):
+        if submission.content_revision is not None and not submission.parent_task_id:
+            raise HTTPException(422, "Select a parent task for this snapshot")
+        # Omit the new optional field to preserve v1 retry fingerprints.
+        data = submission.model_dump(mode="json")
+        if submission.content_revision is None:
+            data.pop("content_revision")
+        fingerprint = digest(data)
         turn = str(submission.turn_id)
         async with self.locks[hash((owner, turn)) % len(self.locks)]:
             row = self.one("SELECT * FROM tasks WHERE owner=? AND turn=?", owner, turn)
@@ -270,7 +309,7 @@ class Coordinator:
             if row is None:
                 parent = submission.parent_task_id
                 if parent is not None:
-                    source = self.owned(owner, parent)
+                    self.owned(owner, parent)
                 service, payload = submission.service, submission.payload
                 if submission.prompt:
                     if service is not None or payload is not None:
@@ -291,14 +330,25 @@ class Coordinator:
                     raise HTTPException(
                         422, "Choose a service and provide its required inputs"
                     )
-                descriptor = (await self.describe(service))["interaction"]
+                details = await self.describe(service)
+                if (
+                    planned or (submission.prompt and "conversation" in details)
+                ) and not automatic(details):
+                    raise HTTPException(422, "Use the explicit service form")
+                descriptor = details["interaction"]
                 if parent is not None:
-                    event = await self.latest(source["service"], parent)
+                    parent_service, event = await self.parent_event(
+                        owner, parent, submission.content_revision
+                    )
                     value = (event.get("result") or {}).get("text")
-                    if event.get("status") != "completed" or not isinstance(value, str):
+                    if not isinstance(value, str):
                         raise HTTPException(
                             409, "The parent needs a completed text result"
                         )
+                    if (details.get("conversation") or {}).get("output") == "text" and (
+                        (await self.describe(parent_service)).get("conversation") or {}
+                    ).get("output") == "sources":
+                        value = source_text(value)
                     payload = {**payload, "text": value}
                 check_input(descriptor["input_schema"], payload)
                 if parent is not None:
@@ -309,7 +359,7 @@ class Coordinator:
                         raise HTTPException(409, "Missing parent revision")
                     payload.update(
                         parent_task_id=parent,
-                        parent_service=source["service"],
+                        parent_service=parent_service,
                         parent_revision=revision,
                     )
                 task = service + "~" + uuid4().hex
@@ -352,9 +402,10 @@ class Coordinator:
                     return json.loads(row["receipt"])
                 data = json.loads(row["body"])
             else:
+                details = await self.describe(service)
+                conversation = details.get("conversation")
                 actions = {
-                    item["name"]: item
-                    for item in (await self.describe(service))["interaction"]["actions"]
+                    item["name"]: item for item in details["interaction"]["actions"]
                 }
                 if command.prompt:
                     if (
@@ -363,7 +414,16 @@ class Coordinator:
                         or command.question_id
                     ):
                         raise HTTPException(422, "Choose a prompt or structured action")
-                    for reserved in ("answer", "approve", "finish", "cancel"):
+                    if conversation and conversation["side_effects"] == "external":
+                        raise HTTPException(422, "Use an explicit action")
+                    for reserved in (
+                        "answer",
+                        "approve",
+                        "finish",
+                        "cancel",
+                        "restore",
+                        "message",
+                    ):
                         actions.pop(reserved, None)
                     plan = await self.plan(
                         data.pop("prompt"), list(actions.values()), editing=True
@@ -372,8 +432,14 @@ class Coordinator:
                 action = data.get("action")
                 if not isinstance(action, str) or action not in actions:
                     raise HTTPException(422, "Choose an advertised action")
-                if action == "finish" and command.expected_revision is None:
-                    raise HTTPException(422, "Finish requires the displayed revision")
+                if (
+                    conversation or action in {"finish", "restore", "message"}
+                ) and command.expected_revision is None:
+                    raise HTTPException(422, "Supply the displayed revision")
+                if action in {"restore", "message"}:
+                    flag = "revisions" if action == "restore" else "natural_language"
+                    if not conversation or not conversation[flag]:
+                        raise HTTPException(422, "Unsupported conversation action")
                 check_input(actions[action]["input_schema"], data.get("input"))
                 self.save(
                     "INSERT INTO commands VALUES(?,?,?,?,NULL)",
@@ -411,9 +477,15 @@ async def lifespan(app):
             client,
         )
         app.state.coordinator = coord
+        coord.conversations = None
+        if os.getenv("INTERACTIVE_CONVERSATION") == "1":
+            coord.conversations = Conversations(coord)
+            coord.conversations.resume()
         try:
             yield
         finally:
+            if coord.conversations:
+                await coord.conversations.close()
             coord.db.close()
 
 
@@ -455,6 +527,7 @@ async def health():
 async def services(actor: Session):
     return {
         "services": await actor[0].catalog(),
+        "conversation_enabled": actor[0].conversations is not None,
         "planner_enabled": bool(os.getenv("PLANNER_KEY_FILE")),
     }
 
@@ -482,19 +555,80 @@ async def history(
 ):
     coord, owner = actor
     service = coord.owned(owner, task)["service"]
-    page = await coord.call(
-        service, "/history/" + task, params={"after": after} if after else None
+    return await coord.history(service, task, after)
+
+
+@app.get("/api/tasks/{task}/events")
+async def events(task: str, request: Request, actor: Session):
+    coord, owner = actor
+    service = coord.owned(owner, task)["service"]
+    headers = {**coord.authorization(service), "Accept": "text/event-stream"}
+    if cursor := request.headers.get("last-event-id"):
+        if not cursor.isascii() or len(cursor) > 512:
+            raise HTTPException(422, "Invalid cursor")
+        headers["Last-Event-ID"] = cursor
+    upstream = coord.client.build_request(
+        "GET",
+        f"/services/{service}/events/{task}",
+        headers=headers,
+        timeout=httpx.Timeout(35, read=None),
     )
+    try:
+        response = await coord.client.send(upstream, stream=True)
+    except httpx.HTTPError:
+        raise HTTPException(503, "Gateway unavailable") from None
     if (
-        page.get("task_id") != task
-        or not isinstance(page.get("events"), list)
-        or any(
-            not isinstance(event, dict) or event.get("task_id") != task
-            for event in page["events"]
-        )
+        response.status_code != 200
+        or response.headers.get("content-type", "").split(";")[0] != "text/event-stream"
     ):
-        raise HTTPException(502, "Unexpected history response")
-    return page
+        await response.aclose()
+        raise HTTPException(
+            response.status_code if 400 <= response.status_code < 500 else 502,
+            "Stream unavailable",
+        )
+
+    async def stream():
+        try:
+            async for chunk in response.aiter_bytes():
+                yield chunk
+        except httpx.HTTPError:
+            return  # Reconnect with the last cursor or fall back to history.
+        finally:
+            await response.aclose()
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
+    )
+
+
+def conversations(actor: Session):
+    coord, owner = actor
+    if coord.conversations is None:
+        raise HTTPException(404, "Conversations disabled")
+    return coord.conversations, owner
+
+
+ConversationSession = Annotated[tuple, Depends(conversations)]
+
+
+@app.get("/api/conversations")
+async def list_conversations(actor: ConversationSession):
+    return {"conversations": actor[0].list(actor[1])}
+
+
+@app.post("/api/conversations")
+async def create_conversation(body: NewConversation, actor: ConversationSession):
+    return actor[0].create(actor[1], body)
+
+
+@app.get("/api/conversations/{conversation_id}")
+async def conversation_detail(conversation_id: UUID, actor: ConversationSession):
+    return actor[0].detail(actor[1], str(conversation_id))
+
+
+@app.post("/api/conversations/{conversation_id}/messages")
+async def message(conversation_id: UUID, body: Turn, actor: ConversationSession):
+    return await actor[0].send(actor[1], str(conversation_id), body)
 
 
 @app.post("/api/tasks/{task}/interactions", status_code=202)

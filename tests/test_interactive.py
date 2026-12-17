@@ -1,14 +1,15 @@
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
-from interactive import preview
 import smoke
+from interactive import preview
 
 DEPLOY = Path(__file__).resolve().parents[1]
 
@@ -16,13 +17,22 @@ DEPLOY = Path(__file__).resolve().parents[1]
 class InteractiveComposeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("docker"), "Docker is needed to render Compose")
     def test_preview_keeps_workers_and_credentials_private(self):
+        for conversation in (False, True):
+            with self.subTest(conversation=conversation):
+                self.check_preview(conversation)
+
+    def check_preview(self, conversation):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "RELAYNA_", "INTERACTIVE_"))}
         env.update(RELAYNA_DB_PASSWORD="test", RELAYNA_GATEWAY_ADMIN_TOKEN="test",
                    RELAYNA_STUDIO_OPERATOR_TOKEN="test", RELAYNA_COORDINATOR_PORT="22643")
+        workers = {"translate", "summarize"}
+        if conversation:
+            env["INTERACTIVE_CONVERSATION"] = "1"
+            workers.update(("search", "filter"))
         spec = json.loads(subprocess.check_output(
             ["docker", "compose", "--env-file", os.devnull, "-f", "compose.yaml",
              "-f", "profiles/interactive.compose.yaml", "--profile", "gateway", "--profile", "studio",
-             "config", "--format", "json"], env=env, cwd=DEPLOY, text=True,
+             *(["--profile", "conversation"] if conversation else []), "config", "--format", "json"], env=env, cwd=DEPLOY, text=True,
         ))
         services = spec["services"]
         self.assertEqual(spec["name"], "relayna-interactive")
@@ -32,15 +42,33 @@ class InteractiveComposeTests(unittest.TestCase):
                 self.assertEqual(port["host_ip"], "127.0.0.1")
         for name in ("sdk", "spooltail", "gateway", "studio", "studio-backend", "studio-migrate"):
             self.assertTrue(services[name]["image"].endswith(":interactive"))
+        self.assertEqual(set(services), workers | {"postgres", "redis", "sdk", "spooltail", "gateway",
+                         "studio", "studio-backend", "studio-migrate", "interactive-init", "interactive-provision",
+                         "coordinator"} | ({"fixture"} if conversation else set()))
+        self.assertEqual(set(spec["volumes"]), {"postgres-data", "spooltail-data", "coordinator-state",
+                         "interactive-keys", "translate-auth", "summarize-auth", "filter-auth", "search-auth"}
+                         | {w + "-state" for w in workers})
+        for name in ("interactive-init", "interactive-provision", "coordinator"):
+            self.assertEqual(services[name]["environment"]["INTERACTIVE_CONVERSATION"], str(int(conversation)))
+        self.assertEqual(services["spooltail"]["environment"]["SPOOLTAIL_WAKE_DEFERRED"], str(int(conversation)))
+        if conversation:
+            fixture = services["fixture"]
+            self.assertIn("fixture:app", fixture["command"])
+            self.assertIn("--no-access-log", fixture["command"])
+            self.assertFalse(fixture.get("volumes") or fixture.get("environment"))
+            self.assertEqual(services["search"]["environment"]["SEARCH_CONFIG"], "/app/search.json")
+            self.assertEqual(services["search"]["depends_on"]["fixture"]["condition"], "service_healthy")
+            for name in workers:
+                self.assertEqual(services[name]["image"], fixture["image"])
         studio = services["studio-backend"]["environment"]
         self.assertEqual(set(studio["RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS"].split(",")),
-                         {"translate", "summarize", "sdk", "gateway"})
+                         workers | {"sdk", "gateway"})
         self.assertEqual(json.loads(studio["RELAYNA_STUDIO_GATEWAY_SERVICE_MAP"]),
-                         {s: s for s in ("reference", "translate", "summarize")})
+                         {s: s for s in workers | {"reference"}})
         self.assertEqual(services["interactive-init"]["network_mode"], "none")
         setup = services["interactive-provision"]
         self.assertIn("RELAYNA_GATEWAY_ADMIN_TOKEN", setup["environment"])
-        for name in ("translate", "summarize", "coordinator"):
+        for name in workers | {"coordinator"}:
             service = services[name]
             config = service["environment"]
             self.assertFalse({"RELAYNA_GATEWAY_ADMIN_TOKEN", "RELAYNA_STUDIO_OPERATOR_TOKEN",
@@ -72,14 +100,36 @@ class InteractiveComposeTests(unittest.TestCase):
             self.assertEqual(service["depends_on"][prerequisite]["condition"], "service_completed_successfully")
 
 
+class AdminRequestTests(unittest.TestCase):
+    def test_retry_only_unavailable_bootstrap_reads(self):
+        path = "/admin-ui/admin/projects"
+        for method, code, attempts in (("GET", 503, 5), ("POST", 503, 1), ("GET", 403, 1)):
+            with self.subTest(method=method, code=code), patch("time.sleep") as sleep, patch(
+                "smoke.urlopen", side_effect=[HTTPError(preview.CONTROL, code, "Unavailable", {}, None) for _ in range(attempts)]
+            ) as fetch:
+                with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
+                    smoke.request(preview.CONTROL, path, method=method)
+                self.assertEqual(fetch.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
+
+        response = MagicMock()
+        response.status = 200
+        response.read.return_value = b""
+        with patch("time.sleep"), patch("smoke.urlopen", side_effect=[
+            HTTPError(preview.CONTROL, 503, "Unavailable", {}, None), response
+        ]) as fetch:
+            smoke.request(preview.GATEWAY, "/services/translate/relayna/capabilities")
+            self.assertEqual(fetch.call_count, 2)
+
+
 class InteractiveProvisionTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.enterContext(patch.object(preview, "RUN", self.root))
-        self.enterContext(patch.object(preview.secrets, "token_hex", side_effect=["first-test-token", "second-test-token"]))
-        self.enterContext(patch.dict(os.environ, RELAYNA_GATEWAY_ADMIN_TOKEN="admin", RELAYNA_STUDIO_OPERATOR_TOKEN="operator"))
+        self.enterContext(patch.object(preview.secrets, "token_hex", side_effect=["first-test-token", "second-test-token", "third", "fourth"]))
+        self.enterContext(patch.dict(os.environ, INTERACTIVE_CONVERSATION="0", RELAYNA_GATEWAY_ADMIN_TOKEN="admin", RELAYNA_STUDIO_OPERATOR_TOKEN="operator"))
         for service in preview.PRICES:
             preview.auth_file(service).parent.mkdir()
         self.records = {key: [] for key in ("projects", "policy-layers", "services", "keys")}
@@ -92,7 +142,7 @@ class InteractiveProvisionTests(unittest.TestCase):
             self.assertEqual(token, "operator")
             if path.endswith("/refresh"):
                 self.assertIn(path.split("/")[3], [s["service_id"] for s in self.studio])
-                return {"capabilities": {"feature_flags": ["spooltail.task_history.v1", "relayna.interactions.v1"]}}
+                return {"capabilities": {"feature_flags": ["spooltail.task_history.v1", "relayna.interactions.v1", "relayna.conversation.v1"]}}
             self.assertEqual(path, "/studio/services")
             if method == "GET":
                 return {"services": self.studio}
@@ -121,7 +171,7 @@ class InteractiveProvisionTests(unittest.TestCase):
         self.assertEqual(url, preview.GATEWAY)
         service = path.split("/")[2]
         self.assertEqual(expected, 200 if token == service + "-private" else 403)
-        return {"interaction": {"version": "1.0"}}
+        return {"interaction": {"version": "1.0"}, "conversation": {"version": "1.0"}}
 
     def test_repeat_setup_preserves_distinct_upstream_and_virtual_keys(self):
         for _ in range(2):
@@ -150,6 +200,29 @@ class InteractiveProvisionTests(unittest.TestCase):
             for path in (preview.auth_file(name), preview.key_file(name)):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_conversation_registrations_are_scoped_priced_and_repeatable(self):
+        os.environ["INTERACTIVE_CONVERSATION"] = "1"
+        for service in preview.TASK_PRICES:
+            preview.auth_file(service).parent.mkdir()
+        for _ in range(2):
+            preview.initialize()
+            preview.provision()
+        self.assertEqual([len(rows) for rows in self.records.values()], [4] * 4)
+        self.assertEqual(len({s["credential"] for s in self.records["services"]}), 4)
+        for service, key in zip(self.records["services"], self.records["keys"], strict=True):
+            name = service["name"]
+            self.assertEqual(key["service_names"], [name])
+            self.assertEqual(key["policy"]["allowed_services"], [name])
+            self.assertEqual(service["access"], {"relayna_tasks": True, "relayna_conversation": True})
+            if name in preview.TASK_PRICES:
+                self.assertEqual(service["endpoint_pricing_rules"], [{
+                    "method": "POST", "path_template": "/tasks", "cost_mode": "fixed",
+                    "estimated_cost_usd": {"search": 0.005, "filter": 0.002}[name],
+                }])
+        self.records["services"][0]["access"].pop("relayna_conversation")
+        with self.assertRaisesRegex(RuntimeError, "registration"):
+            preview.provision()
+
     def test_rejects_drift_without_reissuing_keys(self):
         preview.initialize()
         preview.provision()
@@ -174,6 +247,7 @@ class InteractiveProvisionTests(unittest.TestCase):
         self.assertEqual(self.studio[0]["service_id"], "reference")
         self.assertEqual(self.records["keys"][0]["service_names"], ["reference"])
         self.assertNotIn("endpoint_pricing_rules", self.records["services"][0])
+        self.assertEqual(self.records["services"][0]["access"], {"relayna_tasks": True})
 
     def test_usage_check_waits_for_the_exact_priced_interaction(self):
         preview.initialize()

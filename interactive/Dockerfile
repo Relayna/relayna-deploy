@@ -3,8 +3,8 @@ FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652a
 WORKDIR /interactive
 COPY interactive/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && pip check \
-    && install -d -m 0700 -o 65532 -g 65532 /state /run/interactive-keys /run/translate-auth /run/summarize-auth
-COPY smoke.py interactive/preview.py interactive/coordinator.py ./
+    && install -d -m 0700 -o 65532 -g 65532 /state /run/interactive-keys /run/translate-auth /run/summarize-auth /run/search-auth /run/filter-auth
+COPY smoke.py interactive/preview.py interactive/coordinator.py interactive/conversations.py interactive/planning.py ./
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 65532:65532
 EXPOSE 8080

@@ -8,7 +8,7 @@ This is a Compose-only preview. The base Compose file, source lock and Helm char
 
 ## Select the images
 
-Start in a clean Deploy checkout with [an isolated Docker engine](configuration.md#before-you-build), Buildx with the local Docker driver, and Compose v2 or later with `--wait`. Use matching interactive v1 revisions of [Gateway](https://github.com/Relayna/relayna-gateway), [SDK](https://github.com/Relayna/relayna-sdk), [Spooltail](https://github.com/Relayna/relayna-spooltail), [Studio](https://github.com/Relayna/relayna-studio) and [Examples](https://github.com/Relayna/relayna-examples). During review these are the companion `feat/interactive-tasks-v1` branches. Record the exact commits used for a run. The ordinary `python3 build.py` builds the stable snapshot.
+Start in a clean Deploy checkout with [an isolated Docker engine](configuration.md#before-you-build), Buildx with the local Docker driver, and Compose v2.20 or later with `--wait`. Use matching interactive v1 revisions of [Gateway](https://github.com/Relayna/relayna-gateway), [SDK](https://github.com/Relayna/relayna-sdk), [Spooltail](https://github.com/Relayna/relayna-spooltail), [Studio](https://github.com/Relayna/relayna-studio) and [Examples](https://github.com/Relayna/relayna-examples). For the four-service conversation preview use the companion `feat/conversational-services-v1` branches. The original two-worker workflow also works with the `feat/interactive-tasks-v1` services. Record the exact commits used for a run. The ordinary `python3 build.py` builds the stable snapshot.
 
 If you already have compatible images, skip the build commands and check the local tags below. Otherwise set these paths to your own clean checkouts. Build the SDK from source with the matching Spooltail Python client. The Examples image inherits both from that local SDK image.
 
@@ -66,6 +66,36 @@ curl -fsS "http://127.0.0.1:${RELAYNA_COORDINATOR_PORT:-18392}/healthz"
 
 Expect `studio-migrate`, `interactive-init` and `interactive-provision` to exit with code 0. The coordinator should report `{"status":"ready"}`. With a UI mounted, open `http://127.0.0.1:18392/` using your selected port. The configured browser origin uses `127.0.0.1`. With an empty UI directory, a 404 on `/` is normal.
 
+## Run the conversation preview
+
+Choose this option **before starting the stack**. Use fresh project volumes and available loopback ports. Do not switch modes on an existing project. Both the environment variable and the profile are required. Use the image build commands above with the conversation branches, including the Examples fixture and `search.json`.
+
+```sh
+python3 build.py --init-env
+mkdir -p .local/interactive-ui
+export INTERACTIVE_CONVERSATION=1
+export INTERACTIVE_WINDOW_SECONDS=manual
+conversation_compose() {
+  docker compose -p relayna-conversation -f compose.yaml -f profiles/interactive.compose.yaml \
+    --profile gateway --profile studio --profile conversation "$@"
+}
+conversation_compose config --services | sort
+conversation_compose up -d --wait --wait-timeout 240
+conversation_compose ps -a
+```
+
+Expect 16 services. The profile adds private `search` and `filter` workers and a separate `fixture` HTTP server using the same Examples image. The overlay sets `SEARCH_CONFIG=/app/search.json` for the search adapter. Its default upstream is `http://fixture:8080/search` with synthetic sources. No provider account is needed. The broker wakes deferred workers on feedback and cancellation. The three host-facing services and their ports stay the same. Helm continues to provide the standard stack only.
+
+The following **submits four tasks and finishes two drafts** on your disposable fixture stack. It checks turn retries, four search results, three unique sources, an explicit review decision, parent links, manual finish and Gateway pricing. Use the unmodified fixture for this check.
+
+```sh
+conversation_compose run --rm --no-deps interactive-provision verify-conversation
+```
+
+Expect `Conversation workflow passed`. With a conversation UI mounted, try “Search for electric vehicles in Thailand, remove duplicates, let me review the sources, then translate into Thai and summarize in 3 bullets.” At review, refine the query or choose **Continue** or **Stop**. Choose **Finish** on the translation to start the summary. Finish the summary separately. In a new conversation try “Search for solar energy” followed by “Only include results from 2026”. The coordinator reuses the query and starts a new search from January 1, 2026.
+
+The four registrations enable Gateway conversation validation in addition to task access. Each worker has its own upstream credential, volume and virtual key. The example prices for `POST /tasks` are USD 0.005 for search and USD 0.002 for filter. Translation and summary retain the interaction prices below. The coordinator stores the conversation and pending steps on its existing private volume. Stop this project with `conversation_compose down` and use the same function and environment to resume.
+
 ## Verify the workflow
 
 **This submits two tasks.** Run only against the disposable project you just started.
@@ -86,13 +116,13 @@ automatic completion that many seconds after a draft is ready. Zero completes
 immediately. For live translation, disable any separate upstream feedback
 timer and allow concurrent requests so a replacement can start immediately.
 
-For each decision the check expects a durable 202 receipt, the same receipt on coordinator retry, one applied feedback event and a completed text result. It checks the matching event IDs in Studio and polls the Gateway usage ledger for a successful `POST /tasks/{task_id}/interactions` observation. The example fixed estimates are USD 0.02 for `translate` and USD 0.01 for `summarize`. Other routes have no configured charge. The coordinator caches a confirmed receipt. Repeating a request directly at Gateway can create another priced usage row.
+For each decision the check expects a durable 202 receipt, the same receipt on coordinator retry, one applied feedback event and a completed text result. It checks the matching event IDs in Studio and polls the Gateway usage ledger for a successful `POST /tasks/{task_id}/interactions` observation. The example fixed estimates are USD 0.02 for `translate` and USD 0.01 for `summarize`. Other routes on those two services have no configured charge. The coordinator caches a confirmed receipt. Repeating a request directly at Gateway can create another priced usage row.
 
 To inspect the events, sign in privately to [local Studio](http://127.0.0.1:18382/) with the matching operator token and look up each printed ID under its service. Studio's optional usage panel needs a separate [scoped usage token](configuration.md#initialize-credentials). The live check reads Gateway usage with each service's virtual key.
 
 ## Credentials and optional integrations
 
-The network-isolated init job creates one bearer secret per worker. Each worker reads only its own secret at `INTERACTIVE_AUTH_FILE`. Provisioning supplies that raw value as the corresponding Gateway upstream credential. It creates a separate project and virtual key per service, refreshes Studio capabilities and checks that each key is denied access to the other service. The coordinator reads only `translate.key` and `summarize.key` from its read-only key volume. The browser's random `X-Demo-Session` value grants access to its tasks. Keep session values, keys, operator tokens and rendered configuration private.
+The network-isolated init job creates one bearer secret per worker. Each worker reads only its own secret at `INTERACTIVE_AUTH_FILE`. Provisioning supplies that raw value as the corresponding Gateway upstream credential. It creates a separate project and virtual key per service, refreshes Studio capabilities and checks that each key is denied access to every other worker. The coordinator reads one scoped key per enabled service from its read-only key volume. The browser's random `X-Demo-Session` value grants access to its tasks. Keep session values, keys, operator tokens and rendered configuration private.
 
 The default translation uses a small deterministic vocabulary. The summarizer extracts sentences. The structured forms work without external services. For either optional integration below, add just the relevant service block to an ignored `.local/extra.compose.yaml` file. Include `-f .local/extra.compose.yaml` after the preview file in the shell function for every command. Use dedicated secret files outside the UI and source trees, readable by container UID 65532.
 
@@ -111,7 +141,7 @@ services:
 ```
 
 - For external translation, first register a compatible `translation-service` on **this disposable Gateway** and supply a virtual key scoped only to it. The worker submits child text tasks through Gateway. Keep provider credentials out of the worker. If the service needs feedback mode for multilingual output, add `TRANSLATION_STEERABLE: "1"` to the translator environment. This sends the full document in one child request when no glossary is set. Configure the upstream service to return its result immediately after translation.
-- For natural language routing, the planner key enables direct OpenAI calls from the coordinator. Prompts and service schemas can leave the machine and incur costs. Use synthetic text only.
+- For natural language routing, the planner key enables direct OpenAI calls from the coordinator. Prompts, service schemas and recent user requests from the same conversation can leave the machine and incur costs. Worker results stay out of planner requests. Use synthetic text only.
 
 ## Stop and resume
 
@@ -119,4 +149,4 @@ services:
 interactive_compose down
 ```
 
-Keep the generated `.env` and all eight named volumes together. PostgreSQL and Spooltail hold stack data. The preview adds three private state volumes, two upstream credential volumes and a virtual key volume. Repeat the same `up` command to resume. If a stored registration, policy, price or key differs, inspect the failed job with `interactive_compose logs interactive-provision` and check the selected project and images. Avoid replacing individual volumes or printing secrets. For a full reset, `interactive_compose down -v` permanently deletes the project's volumes, credentials and tasks. Use it only when retiring your own disposable run.
+Keep the generated `.env` and all project volumes together. PostgreSQL and Spooltail hold stack data. The two-worker preview adds three private state volumes, four credential volumes (two reserved and empty) and a virtual key volume. Conversation mode uses all four credential volumes and adds search and filter state, for twelve volumes in total. Repeat the same `up` command to resume. If a stored registration, policy, price or key differs, inspect the failed job with `interactive_compose logs interactive-provision` and check the selected project and images. Avoid replacing individual volumes or printing secrets. For a full reset, `interactive_compose down -v` permanently deletes the project's volumes, credentials and tasks. Use it only when retiring your own disposable run.

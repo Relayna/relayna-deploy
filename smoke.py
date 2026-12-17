@@ -25,10 +25,19 @@ def request(url, path, *, token=None, payload=None, method="GET", expected=200, 
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode()
     call = Request(url + path, data=data, headers=headers, method=method)
-    try:
-        response = urlopen(call, timeout=15)
-    except HTTPError as error:
-        response = error
+    # Bootstrap can transiently exhaust Gateway capacity on either listener.
+    # Never retry a write, especially one that might have issued a key.
+    discovery = path.startswith("/services/") and path.endswith("/relayna/capabilities")
+    retries = 4 if method == "GET" and (path.startswith("/admin-ui/admin/") or discovery) else 0
+    for attempt in range(retries + 1):
+        try:
+            response = urlopen(call, timeout=15)
+        except HTTPError as error:
+            response = error
+        if response.status != 503 or attempt == retries or expected == 503:
+            break
+        response.close()
+        time.sleep(0.5 * 2**attempt)
     with response:
         if response.status != expected:
             raise RuntimeError(f"{method} {path} returned HTTP {response.status}, expected {expected}")
@@ -52,7 +61,7 @@ def until_ready(url, path):
 
 def provision_gateway(
     control, admin_token, upstream, key_file, *, registration=REGISTRATION,
-    name=DISPLAY_NAME, credential="reference-local-sdk", endpoint_pricing_rules=None,
+    name=DISPLAY_NAME, credential="reference-local-sdk", endpoint_pricing_rules=None, conversation=False,
 ):
     def admin(path, **kwargs):
         return request(control, "/admin-ui/admin/" + path, token=admin_token, **kwargs)
@@ -92,6 +101,8 @@ def provision_gateway(
             "timeout_ms": 30_000,
             "cost_mode": "none",
         }
+        if conversation:
+            payload["access"]["relayna_conversation"] = True
         if endpoint_pricing_rules is not None:
             payload["endpoint_pricing_rules"] = endpoint_pricing_rules
         registered = admin("services", method="POST", payload=payload)
@@ -100,6 +111,7 @@ def provision_gateway(
         or registered["route_pattern"] != route
         or (registered["upstream_base_url"] or "").rstrip("/") != upstream
         or not registered["access"].get("relayna_tasks")
+        or (conversation and not registered["access"].get("relayna_conversation"))
         or set(registered["allowed_methods"]) != {"GET", "POST"}
         or not registered["credential_configured"]
         or not registered["enabled"]
